@@ -1,0 +1,11 @@
+import { createRoot } from "react-dom/client";
+import { App } from "./app";
+import "./styles/globals.css";
+import "./styles/composition-v3.css";
+import "./styles/gift-button-v3.css";
+import "./styles/type-v3.css";
+import "./styles/composition-v5.css";
+import "./components/image-framing.css";
+const root = document.getElementById("root");
+if (!root) throw new Error("Application root is unavailable.");
+createRoot(root).render(<App />);

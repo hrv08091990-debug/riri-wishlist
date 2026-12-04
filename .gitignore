@@ -1,0 +1,20 @@
+node_modules/
+dist/
+private/
+.env*
+!.env.example
+*.tsbuildinfo
+
+# Local working notes and private QA/export artifacts do not belong in the repository.
+REDESIGN-STATUS.md
+PUBLISHED-STATUS.md
+PUBLIC-ACCESS-INCIDENT.md
+supabase/SMOKE-TESTS.md
+*-LOCAL.md
+private-*/
+previews/
+exports/
+*.har
+*.log
+*.tar
+*.tar.gz

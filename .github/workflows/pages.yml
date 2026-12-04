@@ -1,0 +1,97 @@
+name: Deploy GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
+      VITE_SUPABASE_PUBLISHABLE_KEY: ${{ vars.VITE_SUPABASE_PUBLISHABLE_KEY }}
+      VITE_WISHLIST_API_URL: ${{ vars.VITE_WISHLIST_API_URL }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Validate public configuration
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          const names = ['VITE_SUPABASE_URL', 'VITE_SUPABASE_PUBLISHABLE_KEY'];
+          const missing = names.filter(name => !process.env[name]?.trim());
+          if (missing.length) {
+            console.error('Missing required repository variables: ' + missing.join(', '));
+            process.exit(1);
+          }
+          function validHttps(value) {
+            try {
+              const url = new URL(value);
+              return url.protocol === 'https:' && !url.username && !url.password;
+            } catch { return false; }
+          }
+          if (!validHttps(process.env.VITE_SUPABASE_URL.trim())) {
+            console.error('VITE_SUPABASE_URL must be a valid HTTPS URL. Its value is not printed.');
+            process.exit(1);
+          }
+          const optionalUrl = process.env.VITE_WISHLIST_API_URL?.trim();
+          if (optionalUrl && !validHttps(optionalUrl)) {
+            console.error('VITE_WISHLIST_API_URL must be empty or a valid HTTPS URL. Its value is not printed.');
+            process.exit(1);
+          }
+          const key = process.env.VITE_SUPABASE_PUBLISHABLE_KEY.trim();
+          let publicKey = key.startsWith('sb_publishable_');
+          if (!publicKey) {
+            try {
+              publicKey = JSON.parse(Buffer.from(key.split('.')[1] || '', 'base64url').toString()).role === 'anon';
+            } catch { /* Invalid keys are rejected without logging their content. */ }
+          }
+          if (!publicKey || key.startsWith('sb_secret_')) {
+            console.error('Use only a Supabase publishable key or legacy anon key, never a privileged key. Its value is not printed.');
+            process.exit(1);
+          }
+          console.log('Required public configuration is present. Values are not printed.');
+          NODE
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build static site
+        run: npm run build
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

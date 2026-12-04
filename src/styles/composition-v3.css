@@ -1,0 +1,233 @@
+/* V4: each object, its caption and its action remain one compact, overlapping group. */
+.collection-v4 .collage-sections { padding-inline: clamp(20px, 4cqw, 48px); }
+.collection-v4 .collection-header { padding-top: 24px; padding-bottom: 12px; }
+.collection-v4 .collection-header__meta { justify-content: flex-end; min-height: 28px; }
+.collection-v4 .collection-header h1 { margin-block: 12px 14px; }
+.collection-v4 .collection-note { padding-top: 16px; padding-bottom: 0; }
+.collection-v4 .collection-section { padding-top: 24px; margin-bottom: 18px; }
+.collection-v4 .collection-section__header { margin-bottom: 8px; }
+.collection-v4 .editorial-flow { display: flex; flex-direction: column; gap: 6px; }
+.collection-v4 .editorial-scene {
+  --object-height: clamp(220px, 27cqw, 285px);
+  --card-column: 1 / span 52;
+  --card-row: 1;
+  --card-drop: 0px;
+  --image-tilt: -6deg;
+  --copy-rise: 86px;
+  --copy-inset: 0%;
+  --copy-width: 81%;
+  --picture-layer: 2;
+  --copy-layer: 20;
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(100, minmax(0, 1fr));
+  grid-auto-rows: auto;
+  gap: 0;
+  align-items: start;
+  isolation: isolate;
+  padding-block: 12px 4px;
+}
+.collection-v4 .editorial-scene[data-mirror="true"] { direction: rtl; }
+.collection-v4 .editorial-scene .wish-card.collage-piece {
+  position: relative;
+  display: block;
+  grid-column: var(--card-column);
+  grid-row: var(--card-row);
+  align-self: start;
+  width: auto;
+  min-width: 0;
+  min-height: var(--object-height);
+  max-width: none;
+  margin: var(--card-drop) 0 0;
+  padding: 0;
+  transform: none;
+  isolation: auto;
+  z-index: auto;
+  direction: ltr;
+  pointer-events: none;
+}
+/* One asymmetric wash covers about 55% of the whole object/caption group. */
+.collection-v4 .editorial-scene .wish-card.collage-piece::before {
+  content: "";
+  position: absolute;
+  left: 9%;
+  top: 9%;
+  width: 82%;
+  height: 68%;
+  border-radius: 63% 37% 54% 46% / 41% 62% 38% 59%;
+  background: radial-gradient(ellipse at 38% 43%, rgb(135 87 59 / 31%), rgb(79 45 38 / 21%) 66%, rgb(50 34 31 / 3%) 84%);
+  filter: blur(7px);
+  transform: translateX(var(--cluster-shift, 0px)) rotate(-13deg);
+  z-index: 0;
+  pointer-events: none;
+}
+.collection-v4 .editorial-scene .wish-card.collage-piece:nth-child(even)::before {
+  border-radius: 37% 63% 42% 58% / 58% 39% 61% 42%;
+  background: radial-gradient(ellipse at 57% 43%, rgb(58 66 86 / 29%), rgb(102 51 51 / 19%) 68%, rgb(50 34 31 / 3%) 84%);
+  transform: translateX(var(--cluster-shift, 0px)) rotate(12deg);
+}
+.collection-v4 .editorial-scene .wish-card .collage-visual {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: var(--object-height);
+  min-height: 0;
+  min-width: 0;
+  margin: 0;
+  aspect-ratio: auto;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  overflow: visible;
+  transform: translateX(var(--cluster-shift, 0px)) rotate(var(--image-tilt));
+  transform-origin: 50% 58%;
+  z-index: var(--picture-layer);
+  pointer-events: none;
+}
+.collection-v4 .editorial-scene .wish-card .collage-visual > img,
+.collection-v4 .editorial-scene .wish-card .wish-card__crop,
+.collection-v4 .editorial-scene .wish-card .wish-card__fallback {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  pointer-events: auto;
+}
+.collection-v4 .editorial-scene .wish-card.wish-card--cutout .collage-visual > img {
+  object-fit: contain;
+  object-position: center;
+  transform: none;
+  border-radius: 0;
+  mask-image: none;
+  -webkit-mask-image: none;
+}
+/* Crop only the transparent canvas in CSS; the original PNG and alpha stay intact. */
+.collection-v4 .editorial-scene .wish-card .wish-card__cutout {
+  position: relative;
+  display: block;
+  width: min(100%, calc(var(--object-height) * var(--cutout-aspect, 1)));
+  height: auto;
+  aspect-ratio: var(--cutout-aspect, 1);
+  max-height: var(--object-height);
+  overflow: hidden;
+  pointer-events: auto;
+}
+.collection-v4 .editorial-scene .wish-card.wish-card--cutout .collage-visual .wish-card__cutout img {
+  position: absolute;
+  inset: auto;
+  min-width: 0;
+  max-width: none;
+  min-height: 0;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  object-fit: fill;
+  transform: none;
+  border-radius: 0;
+  mask-image: none;
+  -webkit-mask-image: none;
+}
+.collection-v4 .editorial-scene .wish-card .wish-card__crop { transform: none; }
+.collection-v4 .editorial-scene .wish-card .wish-card__image-bed,
+.collection-v4 .editorial-scene .wish-card .wish-card__flow-lines { display: none; }
+.collection-v4 .editorial-scene .collage-label {
+  position: relative;
+  width: min(215px, 88%);
+  max-width: none;
+  min-width: 0;
+  margin: calc(-1 * var(--copy-rise)) 0 0 calc(50% - min(215px, 88%) + 18px);
+  padding: 0 0 6px;
+  transform: translateX(calc(var(--cluster-shift, 0px) + var(--caption-clamp-shift, 0px)));
+  z-index: var(--copy-layer);
+  pointer-events: none;
+}
+.collection-v4 .editorial-scene .wish-card__caption { display: grid; gap: 4px; padding: 0; margin: 0; border: 0; }
+.collection-v4 .editorial-scene .wish-card__caption h3 {
+  max-width: 100%;
+  margin: 0;
+  font-family: var(--sans);
+  font-size: clamp(.9rem, 1.65cqw, 1.08rem);
+  line-height: 1.08;
+  font-weight: 500;
+  letter-spacing: -.025em;
+  overflow-wrap: break-word;
+  color: #f4dfc3;
+  text-shadow: 0 1px 2px #241510, 0 0 6px #241510, 0 0 15px rgb(29 17 13 / 86%);
+  -webkit-text-stroke: .25px rgb(32 19 14 / 80%);
+  paint-order: stroke fill;
+}
+.collection-v4 .editorial-scene .wish-card__caption h3 a { color: inherit; pointer-events: auto; }
+.collection-v4 .editorial-scene .wish-card__price { margin: 0; color: #e6c6a0; font-size: .82rem; line-height: 1.12; text-shadow: 0 1px 3px #241510, 0 0 7px #241510; }
+.collection-v4 .editorial-scene .wish-card__price-note { margin: 0; color: #d9bea0; font-family: var(--sans); font-size: .74rem; line-height: 1.12; letter-spacing: 0; text-shadow: 0 1px 3px #241510, 0 0 7px #241510; }
+.collection-v4 .editorial-scene .wish-card__actions { position: relative; margin: 2px 0 0; padding: 0; gap: 3px; z-index: 1; pointer-events: none; }
+.collection-v4 .editorial-scene .wish-card__actions button,
+.collection-v4 .editorial-scene .wish-card__actions a { pointer-events: auto; }
+.collection-v4 .editorial-scene .mine-actions { max-width: 100%; gap: 3px; }
+.collection-v4 .editorial-scene .wish-card__unavailable { text-shadow: 0 1px 4px #241510; }
+.collection-v4 .editorial-scene .wish-card.wish-card--dimmed .collage-visual img { filter: grayscale(.45) saturate(.35) brightness(.38); }
+.collection-v4 .editorial-scene .wish-card .wish-card__state { z-index: 3; }
+/* Pair spacing is refined from the measured, alpha-trimmed object bounds. */
+.collection-v4 .editorial-scene [data-slot="1"] { --card-column: 43 / span 52; --card-drop: 38px; --image-tilt: 6deg; --copy-rise: 48px; --copy-inset: 19%; --picture-layer: 3; --copy-layer: 21; }
+.collection-v4 .editorial-scene [data-slot="2"] { --card-column: 7 / span 52; --card-row: 2; --card-drop: -38px; --image-tilt: -4deg; --copy-rise: 152px; --picture-layer: 4; --copy-layer: 22; }
+.collection-v4 .editorial-scene [data-slot="3"] { --card-column: 49 / span 52; --card-row: 2; --card-drop: 12px; --image-tilt: 8deg; --copy-rise: 74px; --copy-inset: 19%; --picture-layer: 5; --copy-layer: 23; }
+.collection-v4 .editorial-scene[data-layout="orbit"] [data-slot="0"] { --card-column: 5 / span 52; --image-tilt: 7deg; --copy-rise: 112px; }
+.collection-v4 .editorial-scene[data-layout="orbit"] [data-slot="1"] { --card-column: 47 / span 52; --card-drop: 50px; --image-tilt: -5deg; --copy-rise: 36px; }
+.collection-v4 .editorial-scene[data-layout="orbit"] [data-slot="2"] { --card-column: 1 / span 52; --card-drop: -25px; --image-tilt: -7deg; --copy-rise: 80px; }
+.collection-v4 .editorial-scene[data-layout="orbit"] [data-slot="3"] { --card-column: 43 / span 52; --card-drop: 36px; --image-tilt: 5deg; --copy-rise: 152px; }
+.collection-v4 .editorial-scene[data-layout="atelier"] [data-slot="2"] { --card-column: 23 / span 58; --card-drop: -44px; --image-tilt: -5deg; --copy-rise: 108px; --copy-inset: 8%; }
+.collection-v4 .editorial-scene[data-layout="scent"] [data-slot="0"] { --copy-rise: 106px; --image-tilt: -4deg; }
+.collection-v4 .editorial-scene[data-layout="scent"] [data-slot="1"] { --card-drop: 54px; --copy-rise: 92px; --image-tilt: 5deg; }
+.collection-v4 .editorial-scene[data-layout="solo"] [data-slot="0"] { --card-column: 15 / span 66; --copy-rise: 100px; --copy-inset: 7%; --copy-width: 86%; --image-tilt: -5deg; }
+/* The real, alpha-trimmed silhouette has one consistent height within a family. */
+.collection-v4 .editorial-scene[data-family="perfume"] { --object-height: 230px; }
+.collection-v4 .editorial-scene[data-family="bracelets"] { --object-height: 242px; }
+.collection-v4 .editorial-scene[data-family="care"] { --object-height: 260px; }
+.collection-v4 .editorial-scene[data-family="home-fragrance"] { --object-height: 242px; }
+.collection-v4 .site-footer { padding-top: 24px; padding-bottom: 32px; }
+.collection-v4 .editorial-scene .wish-card[data-cluster-edge="right"] .collage-label { margin-left: calc(50% - 18px); }
+.collection-v4 .editorial-scene[data-layout="solo"] .collage-label { width: 86%; margin-left: 7%; }
+
+@container site-frame (max-width: 760px) {
+  .collection-v4 .collage-sections { padding-inline: 23px; }
+  .collection-v4 .editorial-scene { --object-height: 220px; }
+  .collection-v4 .editorial-scene[data-family="perfume"] { --object-height: 215px; }
+}
+/* On a phone the silhouettes still intersect, rather than turning into a spaced list. */
+@container site-frame (max-width: 620px) {
+  .collection-v4 .collage-sections { padding-inline: 19px; }
+  .collection-v4 .collection-header { padding-top: 20px; padding-bottom: 14px; }
+  .collection-v4 .collection-header h1 { margin-block: 10px 14px; }
+  .collection-v4 .collection-note { padding-top: 16px; padding-bottom: 0; }
+  .collection-v4 .collection-section { padding-top: 22px; margin-bottom: 14px; }
+  .collection-v4 .collection-section__header { margin-bottom: 2px; }
+  .collection-v4 .editorial-flow { gap: 4px; }
+  .collection-v4 .editorial-scene,
+  .collection-v4 .editorial-scene[data-family] { --object-height: clamp(185px, 54cqw, 235px); padding-block: 10px 0; }
+  .collection-v4 .editorial-scene[data-family="perfume"] { --object-height: 190px; }
+  .collection-v4 .editorial-scene[data-layout] [data-slot] { --card-column: 1 / span 61; --card-row: 1; --card-drop: 0px; --copy-width: 80%; --copy-inset: 0%; --copy-rise: 70px; --image-tilt: -5deg; }
+  .collection-v4 .editorial-scene[data-layout] [data-slot="1"] { --card-column: 40 / span 61; --card-drop: 88px; --copy-inset: 20%; --copy-rise: 76px; --image-tilt: 6deg; }
+  .collection-v4 .editorial-scene[data-layout] [data-slot="2"] { --card-column: 1 / span 61; --card-row: 2; --card-drop: -36px; --copy-rise: 114px; --image-tilt: -6deg; }
+  .collection-v4 .editorial-scene[data-layout] [data-slot="3"] { --card-column: 40 / span 61; --card-row: 2; --card-drop: 50px; --copy-inset: 20%; --copy-rise: 64px; --image-tilt: 4deg; }
+  .collection-v4 .editorial-scene[data-layout="orbit"] [data-slot="0"] { --copy-rise: 88px; --image-tilt: 6deg; }
+  .collection-v4 .editorial-scene[data-layout="orbit"] [data-slot="1"] { --copy-rise: 54px; --image-tilt: -5deg; }
+  .collection-v4 .editorial-scene[data-layout="atelier"] [data-slot="2"] { --card-column: 16 / span 72; --card-drop: -28px; --copy-width: 84%; --copy-inset: 8%; --copy-rise: 80px; }
+  .collection-v4 .editorial-scene[data-layout="solo"] [data-slot="0"] { --card-column: 9 / span 83; --copy-width: 92%; --copy-inset: 4%; --copy-rise: 92px; --image-tilt: -4deg; }
+  .collection-v4 .editorial-scene .wish-card__caption { gap: 3px; }
+  .collection-v4 .editorial-scene .collage-label { width: clamp(128px, 38cqw, 150px); margin-left: calc(50% - clamp(128px, 38cqw, 150px) + 10px); }
+  .collection-v4 .editorial-scene .wish-card[data-cluster-edge="right"] .collage-label { margin-left: calc(50% - 10px); }
+  .collection-v4 .editorial-scene[data-layout="solo"] .collage-label { width: 92%; margin-left: 4%; }
+  .collection-v4 .editorial-scene .wish-card__caption h3 { font-size: .9rem; line-height: 1.08; }
+  .collection-v4 .editorial-scene .wish-card__price { font-size: .77rem; }
+  .collection-v4 .editorial-scene .wish-card__price-note { font-size: .7rem; line-height: 1.1; }
+  .collection-v4 .editorial-scene .wish-card__actions { margin-top: 1px; }
+  .collection-v4 .site-footer { padding-top: 28px; padding-bottom: 36px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .collection-v4 .editorial-scene .collage-visual { transition: none; }
+}

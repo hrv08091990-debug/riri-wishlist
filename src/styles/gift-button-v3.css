@@ -1,0 +1,85 @@
+/* Two fully closed, tangent-continuous contours: no pointed ends. */
+.gift-button.gift-button--v3,
+.collection-v3 .gift-button.gift-button--v3,
+.gate .gift-button.gift-button--v3,
+.reservation-modal .gift-button.gift-button--v3 {
+  --gift-ink: #eed3ab;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: min(100%, 202px);
+  min-width: 0;
+  height: 66px;
+  min-height: 52px;
+  padding: 18px 22px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: #f6e1bf;
+  box-shadow: none;
+  font-family: var(--sans);
+  font-size: .82rem;
+  font-weight: 500;
+  line-height: 1.15;
+  letter-spacing: -.025em;
+  text-transform: none;
+  isolation: isolate;
+  cursor: pointer;
+  transition: color .2s ease, transform .2s ease;
+}
+.gift-button.gift-button--v3::before,
+.gift-button.gift-button--v3::after { display: none; }
+.gift-button.gift-button--v3 .gift-button__lines {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+  transform: none;
+}
+.gift-button.gift-button--v3 .gift-button__lines path {
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+  transition: fill .2s ease, stroke .2s ease;
+}
+.gift-button.gift-button--v3 .gift-button__outer {
+  fill: #603929;
+  stroke: #c59c6c;
+  stroke-width: .8;
+  opacity: 1;
+}
+.gift-button.gift-button--v3 .gift-button__inner {
+  fill: none;
+  stroke: #d3ad80;
+  stroke-width: .55;
+  opacity: .7;
+}
+.gift-button.gift-button--v3 .gift-button__label {
+  position: relative;
+  font-family: var(--sans);
+  white-space: nowrap;
+  z-index: 1;
+}
+.gift-button.gift-button--v3 .gift-button__sparkle {
+  position: absolute;
+  top: 0;
+  right: 12%;
+  width: 18px;
+  height: 18px;
+  fill: #f1d2a3;
+  stroke: #4a2b20;
+  stroke-width: 1.25;
+  pointer-events: none;
+}
+.gift-button.gift-button--v3:hover:not(:disabled) { color: #fff0d4; transform: translateY(-2px); }
+.gift-button.gift-button--v3:hover:not(:disabled) .gift-button__outer { fill: #79513a; stroke: #e2ba86; }
+.gift-button.gift-button--v3:focus-visible { outline: 2px solid #edc78d; outline-offset: 3px; }
+.gift-button.gift-button--v3:disabled { opacity: .48; cursor: wait; }
+.reservation-modal form > .gift-button.gift-button--v3 { width: min(100%, 260px); margin-inline: auto; }
+@container site-frame (max-width: 560px) {
+  .collection-v3 .gift-button.gift-button--v3 { height: 57px; padding: 15px 15px; font-size: .76rem; }
+  .collection-v3 .gift-button.gift-button--v3 .gift-button__sparkle { width: 15px; height: 15px; top: 0; }
+}

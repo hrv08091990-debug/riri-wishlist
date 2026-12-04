@@ -1,0 +1,4 @@
+{
+  "imports": { "@supabase/supabase-js": "npm:@supabase/supabase-js@2.119.2" },
+  "compilerOptions": { "strict": true, "lib": ["deno.ns", "dom", "dom.iterable", "esnext"] }
+}

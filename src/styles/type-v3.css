@@ -1,0 +1,14 @@
+/* Reference-led accent face. Ordinary text remains Comfortaa. */
+@font-face {
+  font-family: "Viaoda Libre";
+  src: url("/fonts/viaoda-libre-regular.ttf") format("truetype");
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+}
+:root { --display: "Viaoda Libre", serif; }
+.collection-header h1,
+.collection-section__header h2,
+.gate-v2 .gate__panel h1 { font-family: var(--display); font-weight: 400; letter-spacing: -.025em; }
+.collection-header h1 em,
+.gate-v2 .gate__panel h1 em { font-family: inherit; font-style: normal; }

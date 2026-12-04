@@ -1,0 +1,241 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { handleRequest, type RuntimeEnv } from "./index.ts";
+import { signToken } from "./_shared/security.ts";
+
+const env: RuntimeEnv = {
+  ALLOWED_ORIGINS: "https://example.github.io", OWNER_EMAIL: "owner@example.test",
+  GUEST_ACCESS_CODE: "fixture-access-code", WISHLIST_SESSION_SECRET: "fixture-only-hmac-key-not-for-deployment",
+  PII_ENCRYPTION_KEY: "fixture-only-pii-key-not-for-deployment", WISHLIST_MAINTENANCE_TOKEN: "fixture-only-refresh-key",
+  PUBLIC_SITE_URL: "https://example.github.io/wishlist/",
+};
+const guestId = "00000000-0000-4000-8000-000000000001";
+const sample = { id: "fixture-item", title: "Fixture wish", brand: null, description: null, category: "Fixture", source_url: "https://example.test/product", image_url: null, image_storage_path: "catalog/opaque.webp", price_exact: 1499, currency: "RUB", size: null, color: null, variant: null, desired_quantity: 1, priority: 0, allow_alternatives: false, lifecycle: "active", card_size: "standard", sort_order: 1, price_checked_at: 1000, created_at: 1000, updated_at: 1000 };
+
+function fakeDb(options: { generation?: string; owner?: boolean; rows?: Record<string, unknown>[] } = {}) {
+  const state = { rpcNames: [] as string[], savedItems: [] as Record<string, unknown>[], priceUpdates: [] as Record<string, unknown>[], signedImages: 0, authCalls: 0, tables: [] as string[] };
+  const rows: Record<string, unknown>[] = options.rows ?? [{ ...sample }];
+  function builder(table: string) {
+    const filters: Record<string, unknown> = {};
+    const query = {
+      select() { return query; }, order() { return query; }, range() { return query; },
+      eq(key: string, value: unknown) { filters[key] = value; return query; },
+      maybeSingle() {
+        return Promise.resolve({ data: table === "wishlist_settings" && filters.key === "guest_access_generation" ? { value: options.generation ?? "1" } : null, error: null });
+      },
+      insert() { return Promise.resolve({ data: null, error: null }); },
+      then(resolve: (result: unknown) => unknown) {
+        const data = table === "wishlist_items" ? rows.filter(row => Object.entries(filters).every(([key, value]) => row[key] === value)) : [];
+        return Promise.resolve({ data, count: data.length, error: null }).then(resolve);
+      },
+    };
+    return query;
+  }
+  const db = {
+    from(table: string) { state.tables.push(table); return builder(table); },
+    auth: { getUser() { state.authCalls++; return Promise.resolve({ data: { user: options.owner ? { email: "owner@example.test", email_confirmed_at: "2026-01-01", user_metadata: { full_name: "Fixture owner" } } : null }, error: null }); } },
+    storage: { from() { return { createSignedUrl() { state.signedImages++; return Promise.resolve({ data: { signedUrl: "https://storage.example.test/private-image" }, error: null }); } }; } },
+    rpc(name: string, args: Record<string, unknown>) {
+      state.rpcNames.push(name);
+      if (name === "wishlist_access_attempt") return Promise.resolve({ data: 1, error: null });
+      if (name === "wishlist_public_items") return Promise.resolve({ data: rows.map(row => ({ ...row, reserved_quantity: 1, purchased_quantity: 0, mine_quantity: 0, mine_status_rank: 0 })), error: null });
+      if (name === "wishlist_update_price") {
+        const index = rows.findIndex(row => row.id === args.p_item_id);
+        if (index < 0) return Promise.resolve({ data: { ok: false, code: "NOT_FOUND" }, error: null });
+        rows[index] = { ...rows[index], price_exact: args.p_price, price_note: args.p_price_note, price_checked_at: args.p_checked_at };
+        state.priceUpdates.push(args);
+        return Promise.resolve({ data: { ok: true }, error: null });
+      }
+      if (name === "wishlist_save_item") {
+        const patch = args.p_item as Record<string, unknown>, index = rows.findIndex(row => row.id === patch.id);
+        const item = { ...(index < 0 ? sample : rows[index]), ...patch };
+        if (index < 0) rows.push(item); else rows[index] = item;
+        state.savedItems.push(item);
+        return Promise.resolve({ data: { ok: true, item }, error: null });
+      }
+      if (name === "wishlist_reserve") return Promise.resolve({ data: { ok: true, title: "Fixture wish", reservation: { id: "fixture-reservation", itemId: args.p_item_id, quantity: args.p_quantity, status: "reserved" } }, error: null });
+      return Promise.resolve({ data: { ok: true }, error: null });
+    },
+  };
+  return { db: db as never, state };
+}
+function request(path: string, method = "GET", headers: Record<string, string> = {}, value?: unknown) {
+  return new Request(`https://project.example.test/functions/v1/wishlist-api${path}`, { method, headers: { Origin: "https://example.github.io", ...headers, ...(value === undefined ? {} : { "Content-Type": "application/json" }) }, ...(value === undefined ? {} : { body: JSON.stringify(value) }) });
+}
+async function guestHeaders(generation = "1") {
+  const exp = Math.floor(Date.now() / 1000) + 3600;
+  return { Authorization: `Bearer ${await signToken({ v: 1, purpose: "access", aud: "private-wishlist", generation, exp }, env.WISHLIST_SESSION_SECRET!)}`, "X-Wishlist-Guest": await signToken({ v: 1, purpose: "guest", aud: "private-wishlist", guestId, exp }, env.WISHLIST_SESSION_SECRET!) };
+}
+
+test("CORS fails closed before touching data", async () => {
+  const { db, state } = fakeDb();
+  const response = await handleRequest(request("/api/items", "GET", { Origin: "https://unapproved.example" }), env, db);
+  assert.equal(response.status, 403);
+  assert.equal(response.headers.has("Access-Control-Allow-Origin"), false);
+  assert.equal(state.tables.length, 0); assert.equal(state.signedImages, 0);
+});
+test("anonymous access and spoofed owner headers reveal nothing", async () => {
+  const { db, state } = fakeDb();
+  assert.equal((await handleRequest(request("/api/items"), env, db)).status, 401);
+  assert.equal((await handleRequest(request("/api/owner/items", "GET", { "oai-authenticated-user-email": "owner@example.test" }), env, db)).status, 403);
+  assert.equal(state.rpcNames.length, 0); assert.equal(state.signedImages, 0);
+});
+test("code gate returns separate tokens without cookies and preserves identity", async () => {
+  const { db } = fakeDb(), headers = await guestHeaders();
+  const response = await handleRequest(request("/api/access", "POST", { "X-Wishlist-Guest": headers["X-Wishlist-Guest"] }, { code: env.GUEST_ACCESS_CODE }), env, db);
+  assert.equal(response.status, 200);
+  const result = await response.json();
+  assert.equal(typeof result.accessToken, "string"); assert.equal(typeof result.guestToken, "string");
+  assert.equal(response.headers.has("Set-Cookie"), false);
+  assert.equal(JSON.parse(Buffer.from(result.guestToken.split(".")[0], "base64url").toString()).guestId, guestId);
+});
+test("guest sees status; a rotated generation invalidates access before signing images", async () => {
+  const { db, state } = fakeDb();
+  const response = await handleRequest(request("/api/items", "GET", await guestHeaders()), env, db);
+  assert.equal(response.status, 200);
+  const result = await response.json();
+  assert.equal(result.ownerPrivacy, false); assert.equal(result.items[0].availability.state, "reserved");
+  assert.equal(result.items[0].approximatePrice, 1500); assert.equal(state.signedImages, 1);
+  const rotated = fakeDb({ generation: "2" });
+  assert.equal((await handleRequest(request("/api/items", "GET", await guestHeaders()), env, rotated.db)).status, 401);
+  assert.equal(rotated.state.signedImages, 0);
+});
+test("owner public view is neutral and never reads reservation aggregates", async () => {
+  const { db, state } = fakeDb({ owner: true });
+  const response = await handleRequest(request("/api/items", "GET", { Authorization: "Bearer verified-owner-fixture" }), env, db);
+  const result = await response.json();
+  assert.equal(response.status, 200); assert.equal(result.ownerPrivacy, true);
+  assert.deepEqual(result.items[0].availability, { desired: 1, reserved: 0, purchased: 0, remaining: 1, state: "available", isMine: false, mineStatus: null });
+  assert.equal(state.rpcNames.includes("wishlist_public_items"), false);
+});
+test("owner cannot mutate reservations even with a cancellation token", async () => {
+  const { db, state } = fakeDb({ owner: true });
+  for (const method of ["POST", "PATCH", "DELETE"]) assert.equal((await handleRequest(request("/api/reservations", method, { Authorization: "Bearer verified-owner-fixture" }, { itemId: "fixture-item", token: "fixture-capability", action: "purchased" }), env, db)).status, 403);
+  assert.equal(state.rpcNames.length, 0);
+});
+test("cancellation capability works without unlocking the catalog", async () => {
+  const { db, state } = fakeDb();
+  const response = await handleRequest(request("/api/reservations", "DELETE", {}, { token: "fixture-cancel-capability" }), env, db);
+  assert.equal(response.status, 200); assert.deepEqual(await response.json(), { ok: true });
+  assert.deepEqual(state.rpcNames, ["wishlist_cancel"]); assert.equal(state.signedImages, 0);
+});
+test("reservation returns a project-subpath hash cancellation link and honest email status", async () => {
+  const { db } = fakeDb();
+  const response = await handleRequest(request("/api/reservations", "POST", await guestHeaders(), { itemId: "fixture-item", quantity: 1 }), env, db);
+  const result = await response.json(), url = new URL(result.cancelUrl);
+  assert.equal(response.status, 200); assert.equal(url.origin, "https://example.github.io"); assert.equal(url.pathname, "/wishlist/");
+  assert.ok(url.hash.startsWith("#/cancel/")); assert.equal(result.emailDelivery, "not_configured");
+});
+test("owner form has a persistent private source separate from preview URL", async () => {
+  const { db } = fakeDb({ owner: true });
+  const response = await handleRequest(request("/api/owner/items", "GET", { Authorization: "Bearer verified-owner-fixture" }), env, db), result = await response.json();
+  assert.equal(result.items[0].imageSource, "storage://catalog/opaque.webp");
+  assert.equal(result.items[0].imageUrl, "https://storage.example.test/private-image"); assert.equal("availability" in result.items[0], false);
+});
+test("owner writes reject nonpublic URLs before mutation", async () => {
+  const { db, state } = fakeDb({ owner: true });
+  const response = await handleRequest(request("/api/owner/items", "POST", { Authorization: "Bearer verified-owner-fixture" }, { title: "Fixture", category: "Fixture", sourceUrl: "http://127.0.0.1/private" }), env, db);
+  assert.equal(response.status, 400); assert.equal(state.rpcNames.length, 0);
+});
+test("image presentation survives the owner write/read contract and rejects unsafe values before persistence", async () => {
+  const { db, state } = fakeDb({ owner: true }), auth = { Authorization: "Bearer verified-owner-fixture" };
+  const updated = await handleRequest(request("/api/owner/items/fixture-item", "PATCH", auth, { imageStyle: "cutout", imageZoom: 1.45, imagePosition: "50%   58%" }), env, db);
+  assert.equal(updated.status, 200);
+  const result = await updated.json();
+  assert.equal(result.item.imageStyle, "cutout"); assert.equal(result.item.imageZoom, 1.45); assert.equal(result.item.imagePosition, "50% 58%");
+  assert.equal(state.savedItems[0].image_style, "cutout"); assert.equal(state.savedItems[0].image_zoom, 1.45); assert.equal(state.savedItems[0].image_position, "50% 58%");
+  const reread = await (await handleRequest(request("/api/owner/items", "GET", auth), env, db)).json();
+  assert.equal(reread.items[0].imageStyle, "cutout"); assert.equal(reread.items[0].imagePosition, "50% 58%");
+  const created = await handleRequest(request("/api/owner/items", "POST", auth, { title: "New fixture", category: "Fixture", sourceUrl: "https://example.test/new-product" }), env, db);
+  assert.equal(created.status, 201);
+  const defaults = (await created.json()).item;
+  assert.equal(defaults.imageStyle, "organic"); assert.equal(defaults.imageZoom, 1.45); assert.equal(defaults.imagePosition, "50% 50%");
+  assert.equal(defaults.imageCrop, null);
+  for (const invalid of [{ imageStyle: "unknown" }, { imageZoom: 1.29 }, { imageZoom: 1.51 }, { imagePosition: "101% 50%" }, { imagePosition: "50% 50%;background:url(https://example.test)" }]) {
+    const isolated = fakeDb({ owner: true });
+    const rejected = await handleRequest(request("/api/owner/items/fixture-item", "PATCH", auth, invalid), env, isolated.db);
+    assert.equal(rejected.status, 400); assert.equal(isolated.state.savedItems.length, 0);
+  }
+});
+test("normalized source crop survives create, owner edits and guest reads without leaking reservation details to owner", async () => {
+  const { db, state } = fakeDb({ owner: true }), auth = { Authorization: "Bearer verified-owner-fixture" };
+  const crop = { x: 0.13, y: 0.07, width: 0.62, height: 0.88 };
+  const created = await handleRequest(request("/api/owner/items", "POST", auth, { title: "Cropped fixture", category: "Fixture", sourceUrl: "https://example.test/crop", imageStyle: "cutout", imageCrop: crop }), env, db);
+  assert.equal(created.status, 201);
+  const item = (await created.json()).item;
+  assert.deepEqual(item.imageCrop, crop);
+  assert.deepEqual(state.savedItems.at(-1)?.image_crop, crop);
+  // An unrelated owner edit must not erase the crop imported with the image.
+  const patched = await handleRequest(request(`/api/owner/items/${item.id}`, "PATCH", auth, { title: "Renamed fixture" }), env, db);
+  assert.deepEqual((await patched.json()).item.imageCrop, crop);
+  const reread = (await (await handleRequest(request("/api/owner/items", "GET", auth), env, db)).json()).items.find((value: { id: string }) => value.id === item.id);
+  assert.deepEqual(reread.imageCrop, crop);
+  assert.equal("availability" in reread, false);
+  const guestDb = fakeDb({ rows: [state.savedItems.at(-1)!] });
+  const guest = await handleRequest(request("/api/items", "GET", await guestHeaders()), env, guestDb.db);
+  assert.deepEqual((await guest.json()).items[0].imageCrop, crop);
+  const replacement = { x: 0, y: 0.1, width: 1, height: 0.9 };
+  const changed = await handleRequest(request(`/api/owner/items/${item.id}`, "PATCH", auth, { imageCrop: replacement }), env, db);
+  assert.deepEqual((await changed.json()).item.imageCrop, replacement);
+  const cleared = await handleRequest(request(`/api/owner/items/${item.id}`, "PATCH", auth, { imageCrop: null }), env, db);
+  assert.equal((await cleared.json()).item.imageCrop, null);
+  assert.equal(state.savedItems.at(-1)?.image_crop, null);
+});
+
+test("image crop rejects malformed or out-of-image bounds before persistence", async () => {
+  const auth = { Authorization: "Bearer verified-owner-fixture" };
+  for (const crop of [
+    {}, [], "crop", { x: "0", y: 0, width: 1, height: 1 },
+    { x: 0, y: 0, width: 1 }, { x: null, y: 0, width: 1, height: 1 },
+    { x: -0.01, y: 0, width: 0.5, height: 1 }, { x: 0, y: -0.01, width: 1, height: 0.5 },
+    { x: 0, y: 0, width: 0, height: 1 }, { x: 0, y: 0, width: 1, height: 0 },
+    { x: 0, y: 0, width: 1.01, height: 1 }, { x: 0, y: 0, width: 1, height: 1.01 },
+    { x: 0.3, y: 0, width: 0.8, height: 1 }, { x: 0, y: 0.3, width: 1, height: 0.8 },
+  ]) {
+    const isolated = fakeDb({ owner: true });
+    const rejected = await handleRequest(request("/api/owner/items/fixture-item", "PATCH", auth, { imageCrop: crop }), env, isolated.db);
+    assert.equal(rejected.status, 400);
+    assert.equal((await rejected.json()).code, "INVALID_IMAGE_CROP");
+    assert.equal(isolated.state.savedItems.length, 0);
+  }
+});
+
+test("owner price note survives create, read, patch and clearing without multiplying the unit price", async () => {
+  const { db, state } = fakeDb({ owner: true }), auth = { Authorization: "Bearer verified-owner-fixture" };
+  const created = await handleRequest(request("/api/owner/items", "POST", auth, { title: "Fixture set", category: "Fixture", sourceUrl: "https://example.test/set", desiredQuantity: 3, priceExact: 899, priceNote: "при авторизации" }), env, db);
+  assert.equal(created.status, 201);
+  const item = (await created.json()).item;
+  assert.equal(item.priceExact, 899); assert.equal(item.desiredQuantity, 3); assert.equal(item.priceNote, "при авторизации");
+  assert.equal(state.savedItems.at(-1)?.price_note, "при авторизации");
+  const edited = await handleRequest(request(`/api/owner/items/${item.id}`, "PATCH", auth, { priceNote: "новым клиентам" }), env, db);
+  assert.equal(edited.status, 200);
+  const reread = (await (await handleRequest(request("/api/owner/items", "GET", auth), env, db)).json()).items.find((value: { id: string }) => value.id === item.id);
+  assert.equal(reread.priceExact, 899); assert.equal(reread.priceNote, "новым клиентам");
+  const rejected = await handleRequest(request(`/api/owner/items/${item.id}`, "PATCH", auth, { priceNote: "x".repeat(241) }), env, db);
+  assert.equal(rejected.status, 400);
+  const cleared = await handleRequest(request(`/api/owner/items/${item.id}`, "PATCH", auth, { priceNote: null }), env, db);
+  assert.equal((await cleared.json()).item.priceNote, null);
+});
+test("monthly writer uses confirmed current one-offer pricing and preserves it when source blocks", async context => {
+  const { db, state } = fakeDb({ owner: true, rows: [{ ...sample, desired_quantity: 3 }] });
+  let blocked = false;
+  context.mock.method(globalThis, "fetch", async () => blocked ? new Response("blocked", { status: 403 }) : new Response('<script type="application/ld+json">{"@type":"Product","name":"Fixture set","numberOfItems":5,"basketSum":2697,"offers":{"@type":"Offer","price":899,"priceCurrency":"RUB","priceCondition":"с Пэй","priceSpecification":{"priceType":"ListPrice","price":2999}}}</script>', { headers: { "Content-Type": "text/html" } }));
+  const maintenance = { "X-Wishlist-Maintenance": env.WISHLIST_MAINTENANCE_TOKEN! };
+  const first = await handleRequest(request("/api/maintenance/refresh-prices", "POST", maintenance, { limit: 5, offset: 0 }), env, db);
+  assert.deepEqual(await first.json(), { checked: 1, updated: 1, failed: 0, nextOffset: null });
+  assert.equal(state.priceUpdates[0].p_price, 899); assert.equal(state.priceUpdates[0].p_price_note, "с Пэй");
+  const auth = { Authorization: "Bearer verified-owner-fixture" };
+  const before = (await (await handleRequest(request("/api/owner/items", "GET", auth), env, db)).json()).items[0];
+  blocked = true;
+  const second = await handleRequest(request("/api/maintenance/refresh-prices", "POST", maintenance, { limit: 5, offset: 0 }), env, db);
+  assert.deepEqual(await second.json(), { checked: 1, updated: 0, failed: 1, nextOffset: null });
+  const after = (await (await handleRequest(request("/api/owner/items", "GET", auth), env, db)).json()).items[0];
+  assert.equal(after.priceExact, 899); assert.equal(after.priceNote, "с Пэй"); assert.equal(after.priceCheckedAt, before.priceCheckedAt); assert.equal(after.desiredQuantity, 3);
+});
+test("maintenance has a separate capability and aggregate-only paging results", async () => {
+  const { db, state } = fakeDb({ rows: [] });
+  assert.equal((await handleRequest(request("/api/maintenance/refresh-prices", "POST", {}, {}), env, db)).status, 403);
+  assert.equal(state.tables.length, 0);
+  const response = await handleRequest(request("/api/maintenance/refresh-prices", "POST", { "X-Wishlist-Maintenance": env.WISHLIST_MAINTENANCE_TOKEN! }, { limit: 5, offset: 0 }), env, db);
+  assert.equal(response.status, 200); assert.deepEqual(await response.json(), { checked: 0, updated: 0, failed: 0, nextOffset: null });
+});

@@ -1,0 +1,5 @@
+project_id = "wishlist-github-pages"
+
+[functions.wishlist-api]
+verify_jwt = false
+# Guest capability tokens and owner Supabase JWTs are validated in the handler.

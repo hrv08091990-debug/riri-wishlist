@@ -1,0 +1,147 @@
+/* V5: one connected editorial cloud per collection, with measured object contact. */
+.collection-v4 .editorial-flow { gap: 0; }
+.collection-v4 .collection-section { margin-bottom: 12px; }
+.collection-v4 .collection-section__header { margin-bottom: 0; }
+.collection-v4 .editorial-scene.editorial-scene--v5 {
+  --object-height: clamp(245px, 29cqw, 315px);
+  --card-width: min(320px, 38cqw);
+  --label-width: clamp(172px, 21cqw, 215px);
+  position: relative;
+  display: block;
+  width: 100%;
+  height: var(--scene-height, 700px);
+  min-height: 0;
+  padding: 0;
+  margin: 0;
+  isolation: isolate;
+  direction: ltr;
+}
+.collection-v4 .editorial-scene.editorial-scene--v5[data-family="perfume"] { --object-height: 280px; }
+.collection-v4 .editorial-scene.editorial-scene--v5[data-family="bracelets"] { --object-height: 270px; }
+.collection-v4 .editorial-scene.editorial-scene--v5:not([data-ready="true"]) > .wish-card,
+.collection-v4 .editorial-scene.editorial-scene--v5:not([data-ready="true"]) > .cluster-doodles { visibility: hidden; }
+.collection-v4 .editorial-scene.editorial-scene--v5 .wish-card.collage-piece {
+  position: absolute;
+  display: block;
+  top: 0;
+  left: 0;
+  width: var(--card-width);
+  min-width: 0;
+  max-width: none;
+  min-height: var(--object-height);
+  height: var(--object-height);
+  margin: 0;
+  padding: 0;
+  transform: none;
+  isolation: auto;
+  z-index: auto;
+  pointer-events: none;
+}
+.collection-v4 .editorial-scene.editorial-scene--v5 .wish-card.collage-piece::before {
+  top: 9%;
+  left: 9%;
+  width: 82%;
+  height: 68%;
+  transform: translate(var(--image-x, 0px), var(--image-y, 0px)) rotate(-11deg);
+}
+.collection-v4 .editorial-scene.editorial-scene--v5 .wish-card.collage-piece:nth-child(even)::before {
+  transform: translate(var(--image-x, 0px), var(--image-y, 0px)) rotate(13deg);
+}
+.collection-v4 .editorial-scene.editorial-scene--v5 .wish-card .collage-visual {
+  position: relative;
+  width: 100%;
+  height: var(--object-height);
+  min-height: 0;
+  margin: 0;
+  transform: translate(var(--image-x, 0px), var(--image-y, 0px)) rotate(var(--item-tilt, -4deg));
+  z-index: var(--picture-layer, 2);
+  transition: none;
+}
+.collection-v4 .editorial-scene.editorial-scene--v5 .wish-card .collage-label {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: var(--label-width);
+  min-width: 0;
+  max-width: none;
+  margin: 0;
+  padding: 0;
+  transform: translate(var(--label-x, 0px), var(--label-y, 0px));
+  z-index: 30;
+  pointer-events: none;
+  transition: none;
+}
+.collection-v4 .editorial-scene.editorial-scene--v5 .wish-card__caption { gap: 3px; margin: 0; padding: 0; }
+.collection-v4 .editorial-scene.editorial-scene--v5 .wish-card .collage-label::before { content: ""; position: absolute; inset: -4px -6px; border-radius: 48% 52% 43% 57% / 56% 44% 56% 44%; background: radial-gradient(ellipse at 48% 45%, rgb(56 33 23 / 58%), rgb(47 28 21 / 16%) 69%, transparent 90%); filter: blur(4px); z-index: -1; pointer-events: none; }
+.collection-v4 .editorial-scene.editorial-scene--v5 .wish-card__caption h3 { font-size: clamp(.9rem, 1.55cqw, 1.04rem); line-height: 1.06; }
+.collection-v4 .editorial-scene.editorial-scene--v5 .wish-card__actions { margin-top: 1px; }
+.collection-v4 .editorial-scene.editorial-scene--v5 .wish-card__actions button { max-width: 100%; }
+.collection-v4 .editorial-scene.editorial-scene--v5 .cluster-doodles {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  fill: none;
+  stroke: #c3a183;
+  stroke-width: 1;
+  opacity: .27;
+  pointer-events: none;
+  z-index: 0;
+}
+.collection-v4 .editorial-scene.editorial-scene--v5 .cluster-doodles path { vector-effect: non-scaling-stroke; }
+.collection-v4 .editorial-scene.editorial-scene--v5 .cluster-doodles > svg { position: absolute; }
+.collection-v4 .editorial-scene.editorial-scene--v5 .cluster-doodles__stroke-a { top: 2%; left: 0; width: 128px; height: 40px; }
+.collection-v4 .editorial-scene.editorial-scene--v5 .cluster-doodles__stroke-b { bottom: 0; right: 2%; width: 140px; height: 44px; }
+.collection-v4 .editorial-scene.editorial-scene--v5 .cluster-doodles__star { top: 37%; left: 2%; width: 21px; height: 21px; }
+.collection-v4 .editorial-scene.editorial-scene--v5[data-layout="hero"] {
+  --object-height: clamp(360px, 47cqw, 560px);
+  --card-width: 94%;
+  --label-width: clamp(230px, 31cqw, 310px);
+  height: var(--scene-height, 590px);
+  margin-block: 4px;
+}
+.collection-v4 .editorial-scene.editorial-scene--v5[data-layout="hero"] .wish-card__caption h3 {
+  font-family: var(--display);
+  font-size: clamp(1.7rem, 3.5cqw, 2.7rem);
+  line-height: .96;
+  font-weight: 400;
+  letter-spacing: -.025em;
+}
+.collection-v4 .editorial-scene.editorial-scene--v5[data-layout="hero"] .wish-card__price { font-size: .9rem; }
+.collection-v4 .editorial-scene.editorial-scene--v5[data-layout="hero"] .wish-card__actions { margin-top: 3px; }
+.collection-v4 .editorial-scene.editorial-scene--v5[data-layout="hero"] .cluster-doodles { opacity: .18; }
+
+@container site-frame (max-width: 760px) and (min-width: 481px) {
+  .collection-v4 .editorial-scene.editorial-scene--v5,
+  .collection-v4 .editorial-scene.editorial-scene--v5[data-family] { --object-height: 220px; --card-width: min(295px, 46cqw); --label-width: 165px; }
+  .collection-v4 .editorial-scene.editorial-scene--v5[data-layout="hero"] { --object-height: 350px; --card-width: 96%; --label-width: 250px; }
+}
+@container site-frame (max-width: 480px) {
+  .collection-v4 .collage-sections { padding-inline: 16px; }
+  .collection-v4 .editorial-scene.editorial-scene--v5,
+  .collection-v4 .editorial-scene.editorial-scene--v5[data-family] {
+    --object-height: 165px;
+    --card-width: min(245px, 78cqw);
+    --label-width: 128px;
+    height: var(--scene-height, 900px);
+    margin: 0;
+  }
+  .collection-v4 .editorial-scene.editorial-scene--v5[data-family="perfume"] { --object-height: 175px; }
+  .collection-v4 .editorial-scene.editorial-scene--v5 .wish-card .collage-label { width: var(--label-width); margin: 0; }
+  .collection-v4 .editorial-scene.editorial-scene--v5 .wish-card__caption h3 { font-size: .875rem; line-height: 1.04; }
+  .collection-v4 .editorial-scene.editorial-scene--v5 .wish-card__price { font-size: .76rem; line-height: 1.08; }
+  .collection-v4 .editorial-scene.editorial-scene--v5 .wish-card__price-note { font-size: .7rem; line-height: 1.08; }
+  .collection-v4 .editorial-scene.editorial-scene--v5[data-layout="hero"] {
+    --object-height: clamp(245px, 75cqw, 390px);
+    --card-width: 98%;
+    --label-width: min(255px, 84cqw);
+    height: var(--scene-height, 460px);
+    margin-block: 2px;
+  }
+  .collection-v4 .editorial-scene.editorial-scene--v5[data-layout="hero"] .wish-card__caption h3 { font-size: 1.65rem; line-height: .98; }
+  .collection-v4 .editorial-scene.editorial-scene--v5 .cluster-doodles { opacity: .2; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .collection-v4 .editorial-scene.editorial-scene--v5 .wish-card .collage-visual,
+  .collection-v4 .editorial-scene.editorial-scene--v5 .wish-card .collage-label { transition: none; }
+}

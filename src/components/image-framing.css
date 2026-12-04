@@ -1,0 +1,59 @@
+/* Keep the artwork at viewport scale instead of stretching it over the catalogue. */
+.wishlist-shell.collection-v2, .gate.gate-v2 { overflow: clip; }
+.wishlist-shell.collection-v2 > .collection-atmosphere,
+.gate.gate-v2 > .collection-atmosphere {
+  overflow: visible;
+  background: none;
+}
+.collection-atmosphere::after { display: none; }
+.collection-atmosphere__canvas {
+  position: sticky;
+  top: 0;
+  width: 100%;
+  height: 100svh;
+  background-size: cover;
+  background-position: center center;
+  background-repeat: no-repeat;
+  overflow: clip;
+}
+.collection-atmosphere__canvas::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(160deg, rgb(29 17 15 / 8%), rgb(28 17 15 / 18%));
+}
+.collection-atmosphere__canvas .collection-atmosphere__silk {
+  top: 35%;
+  height: 70%;
+}
+
+/* A mask has its own stable proportions, independent of the grid column width. */
+.wishlist-shell.collection-v4 .editorial-scene .wish-card .wish-card__crop {
+  position: relative;
+  inset: auto;
+  width: min(100%, var(--object-height));
+  height: auto;
+  aspect-ratio: 1;
+  max-height: var(--object-height);
+  margin: 0;
+  transform: none;
+  --organic-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 300 300'%3E%3Cpath d='M22 42C55 5 103 17 145 15C198 11 267 5 286 56C302 98 277 129 288 168C301 216 284 270 243 285C202 300 164 280 124 287C78 299 22 277 13 232C4 193 25 168 17 128C8 92 -4 73 22 42Z' fill='white'/%3E%3C/svg%3E");
+}
+.wishlist-shell.collection-v4 .editorial-scene .wish-card:nth-child(even) .wish-card__crop {
+  --organic-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 300 300'%3E%3Cpath d='M43 20C79 4 120 23 160 14C211 2 263 18 281 53C298 87 279 119 287 158C297 200 287 255 253 279C218 301 178 279 135 288C93 296 38 283 19 246C2 211 23 174 14 133C5 94 3 39 43 20Z' fill='white'/%3E%3C/svg%3E");
+}
+.wishlist-shell.collection-v4 .editorial-scene .wish-card.wish-card--organic .wish-card__crop img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  object-fit: cover;
+  transform: none;
+}
+/* The unmasked fallback must obey the same width limit as a real product. */
+.wishlist-shell.collection-v4 .editorial-scene .wish-card .wish-card__fallback {
+  width: min(100%, var(--object-height));
+  margin-inline: auto;
+}
+
