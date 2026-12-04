@@ -1,0 +1,49 @@
+.composition-editor { padding: clamp(18px, 3vw, 40px); background: #291a13; min-height: 100vh; color: #efdfc9; font-family: var(--sans); }
+.composition-editor__header { display: flex; gap: 20px; align-items: start; justify-content: space-between; padding-bottom: 20px; }
+.composition-editor__header h1 { margin: 8px 0 12px; font-family: var(--display); font-size: clamp(25px, 4vw, 42px); line-height: 1.08; font-weight: 400; }
+.composition-editor__header p:not(.eyebrow) { margin: 0; max-width: 550px; font-size: 14px; line-height: 1.3; }
+.composition-editor button { border: 1px solid #97775c; border-radius: 22px; background: #3a251b; color: #f3e1c9; padding: 10px 14px; min-height: 40px; font-size: 13px; line-height: 1.15; }
+.composition-editor button:hover:not(:disabled) { background: #5c3a25; }
+.composition-editor button:disabled { cursor: default; opacity: .42; }
+.composition-editor button[aria-pressed="true"] { color: #28170f; background: #dec3a0; border-color: #dec3a0; }
+.composition-editor__header > button { flex-shrink: 0; }
+.composition-editor__toolbar { position: sticky; top: 0; z-index: 1100; display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 14px 0; border-block: 1px solid #74543d; background: #291a13f7; backdrop-filter: blur(10px); }
+.composition-editor__tabs, .composition-editor__actions { display: flex; flex-wrap: wrap; gap: 5px; }
+.composition-editor__tabs button { padding: 8px 11px; }
+.composition-editor__actions { margin-left: auto; }
+.composition-editor .composition-editor__save { background: #793f2c; border-color: #ba8c63; }
+.composition-editor__save-status { width: 100%; color: #cdb496; font-size: 12px; }
+.composition-editor__inspector { display: flex; flex-wrap: wrap; align-items: end; gap: 14px; margin: 22px 0 10px; padding: 16px; border: 1px solid #74543d; border-radius: 12px; min-width: 0; }
+.composition-editor__inspector legend { font-size: 13px; color: #ceb392; padding-inline: 8px; }
+.composition-editor__item-picker { flex: 1 1 260px; max-width: 100%; font-size: 13px; }
+.composition-editor select, .composition-editor input { border: 1px solid #8e6e52; border-radius: 7px; color: #f1dfc7; background: #1d140f; min-height: 40px; padding: 8px; min-width: 0; font-family: var(--sans); font-size: 14px; }
+.composition-editor select { width: 100%; display: block; margin-top: 6px; }
+.composition-editor__values { display: flex; align-items: end; flex-wrap: wrap; gap: 12px; width: 100%; }
+.composition-editor__number { display: grid; gap: 6px; flex: 1 1 110px; max-width: 175px; font-size: 12px; line-height: 1.2; }
+.composition-editor__number input { width: 100%; }
+.composition-editor__layer { display: flex; gap: 6px; flex-wrap: wrap; }
+.composition-editor__layer span { width: 100%; font-size: 12px; }
+.composition-editor__section-tools { display: flex; align-items: end; flex-wrap: wrap; gap: 12px; margin-bottom: 18px; }
+.composition-editor__section-tools p { width: 100%; margin: 0; color: #cdb496; font-size: 12px; line-height: 1.25; }
+.composition-editor__workspace { width: 100%; overflow-x: auto; border: 1px dashed #bb9067; background: #e4d4bd; padding: 16px; }
+.composition-editor__workspace.is-saving { pointer-events: none; opacity: .75; }
+.composition-editor__device { container-name: site-frame; container-type: inline-size; margin: 0 auto; }
+.composition-editor__device--desktop { width: 900px; max-width: 100%; }
+.composition-editor__device--mobile { width: 390px; max-width: 100%; }
+.composition-editor__surface.wishlist-shell { padding: 16px; min-height: 180px; background: #2f1e15 url('/atmosphere-v2.png') center top / 100% auto repeat-y; }
+.composition-editor__surface .collection-section__header { margin: 0 0 12px; }
+.composition-editor__surface .collection-section__header h2 { font-size: clamp(24px, 4cqw, 40px); }
+.composition-editor__message { border-left: 3px solid #c39663; padding: 12px 14px; margin: 14px 0; background: #513022; line-height: 1.3; font-size: 14px; }
+.composition-editor__message p { margin: 0 0 10px; }
+.composition-editor__footnote, .composition-editor__empty, .composition-editor__loading { font-size: 13px; line-height: 1.3; color: #d3bda1; }
+.composition-editor__footnote { margin-block: 16px 0; }
+@media (max-width: 640px) {
+  .composition-editor { padding: 14px; }
+  .composition-editor__header { display: block; }
+  .composition-editor__header > button { margin-top: 16px; }
+  .composition-editor__toolbar { gap: 8px; }
+  .composition-editor__actions { margin-left: 0; }
+  .composition-editor__workspace { padding: 5px; }
+  .composition-editor__inspector { padding: 10px; }
+  .composition-editor__surface.wishlist-shell { padding: 10px; }
+}

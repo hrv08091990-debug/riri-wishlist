@@ -1,6 +1,7 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { safeFetchProduct, validatePublicHttpsUrl } from "./_shared/product-import.ts";
 import { constantTimeEqual, createStoredAccessCode, encryptEmail, randomToken, sha256, signToken, verifyAccessCode, verifyToken } from "./_shared/security.ts";
+import { CompositionValidationError, emptyComposition, validateComposition, type CompositionDocument } from "./_shared/composition.ts";
 
 declare const Deno: { env: { get(key: string): string | undefined }; serve(handler: (request: Request) => Promise<Response>): unknown };
 export type RuntimeEnv = Record<string, string | undefined>;
@@ -11,6 +12,8 @@ const ACCESS_SECONDS = 30 * 24 * 3600;
 const GUEST_SECONDS = 365 * 24 * 3600;
 const AUDIENCE = "private-wishlist";
 const TABLES = { items: "wishlist_items", settings: "wishlist_settings", events: "wishlist_events" };
+const COMPOSITION_KEY = "composition_v1";
+type CompositionEnvelope = { revision: string | null; composition: CompositionDocument };
 
 class ApiError extends Error {
   readonly status: number;
@@ -41,8 +44,8 @@ function json(value: unknown, headers: Headers, status = 200): Response {
   result.set("Content-Type", "application/json; charset=utf-8");
   return new Response(JSON.stringify(value), { status, headers: result });
 }
-async function body(request: Request): Promise<Row> {
-  if (Number(request.headers.get("Content-Length") ?? 0) > 65536) throw new ApiError(413, "BODY_TOO_LARGE", "Слишком большой запрос");
+async function body(request: Request, maximum = 65536): Promise<Row> {
+  if (Number(request.headers.get("Content-Length") ?? 0) > maximum) throw new ApiError(413, "BODY_TOO_LARGE", "Слишком большой запрос");
   if (!request.body) return {};
   const reader = request.body.getReader(), chunks: Uint8Array[] = [];
   let total = 0;
@@ -50,7 +53,7 @@ async function body(request: Request): Promise<Row> {
     const part = await reader.read();
     if (part.done) break;
     total += part.value.byteLength;
-    if (total > 65536) { await reader.cancel(); throw new ApiError(413, "BODY_TOO_LARGE", "Слишком большой запрос"); }
+    if (total > maximum) { await reader.cancel(); throw new ApiError(413, "BODY_TOO_LARGE", "Слишком большой запрос"); }
     chunks.push(part.value);
   }
   const bytes = new Uint8Array(total);
@@ -156,6 +159,64 @@ async function setting(db: Db, key: string): Promise<string | null> {
   const { data, error } = await db.from(TABLES.settings).select("value").eq("key", key).maybeSingle();
   if (error) throw new ApiError(503, "DATABASE_ERROR", "Не удалось обратиться к базе");
   return data?.value == null ? null : String(data.value);
+}
+function guestComposition(document: CompositionDocument, items: Row[]): CompositionDocument {
+  const activeIds = new Set(items.filter(item => item.lifecycle === "active").map(item => String(item.id)));
+  return {
+    version: 1,
+    sections: Object.fromEntries(Object.entries(document.sections).map(([section, layouts]) => [
+      section,
+      Object.fromEntries(Object.entries(layouts).map(([view, layout]) => [
+        view,
+        { ...layout, items: Object.fromEntries(Object.entries(layout.items).filter(([id]) => activeIds.has(id))) },
+      ])),
+    ])),
+  };
+}
+async function readComposition(db: Db): Promise<{ updatedAt: number | null; envelope: CompositionEnvelope }> {
+  const { data, error } = await db.from(TABLES.settings).select("value,updated_at").eq("key", COMPOSITION_KEY).maybeSingle();
+  if (error) throw new ApiError(503, "DATABASE_ERROR", "Не удалось прочитать компоновку");
+  if (!data) return { updatedAt: null, envelope: { revision: null, composition: emptyComposition() } };
+  try {
+    const updatedAt = Number(data.updated_at);
+    if (data.updated_at == null || !Number.isSafeInteger(updatedAt) || updatedAt < 0 || updatedAt >= Number.MAX_SAFE_INTEGER || typeof data.value !== "string") throw new Error();
+    const stored = JSON.parse(data.value);
+    if (!stored || typeof stored !== "object" || Array.isArray(stored) || Object.keys(stored).length !== 2 || typeof stored.revision !== "string" || !/^[A-Za-z0-9_-]{1,100}$/u.test(stored.revision)) throw new Error();
+    return { updatedAt, envelope: { revision: stored.revision, composition: validateComposition(stored.composition) } };
+  } catch { throw new ApiError(503, "COMPOSITION_UNAVAILABLE", "Не удалось прочитать сохранённую компоновку"); }
+}
+async function saveComposition(request: Request, db: Db): Promise<CompositionEnvelope> {
+  // Up to six desktop/mobile canvases can exceed the normal 64 KiB API limit.
+  // The larger bound applies only to this owner-only document endpoint.
+  const input = await body(request, 256 * 1024);
+  if (Object.keys(input).some(key => key !== "revision" && key !== "composition") || !("revision" in input) || (input.revision !== null && (typeof input.revision !== "string" || !/^[A-Za-z0-9_-]{1,100}$/u.test(input.revision)))) throw new ApiError(400, "INVALID_COMPOSITION", "Некорректная версия компоновки");
+  let composition: CompositionDocument;
+  try { composition = validateComposition(input.composition); }
+  catch (error) {
+    if (error instanceof CompositionValidationError) throw new ApiError(400, "INVALID_COMPOSITION", error.message);
+    throw error;
+  }
+  const previous = await readComposition(db);
+  const conflict = () => new ApiError(409, "COMPOSITION_CONFLICT", "Компоновка изменилась в другой вкладке. Загрузите актуальную версию перед сохранением");
+  if (input.revision !== previous.envelope.revision) throw conflict();
+  const envelope: CompositionEnvelope = { revision: crypto.randomUUID(), composition };
+  const value = JSON.stringify(envelope);
+  // This settings key uses a monotonic timestamp as the SQL CAS token. A save
+  // always advances it, including multiple writes in the same wall-clock second.
+  // Filtering on the complete JSON value would exceed proxy URL limits.
+  const updatedAt = previous.updatedAt === null ? now() : Math.max(now(), previous.updatedAt + 1);
+  const query = previous.updatedAt === null
+    ? db.from(TABLES.settings).insert({ key: COMPOSITION_KEY, value, updated_at: updatedAt })
+    : db.from(TABLES.settings).update({ value, updated_at: updatedAt }).eq("key", COMPOSITION_KEY).eq("updated_at", previous.updatedAt);
+  const { data, error } = await query.select("value").maybeSingle();
+  if (error?.code === "23505") throw conflict();
+  if (error) throw new ApiError(503, "DATABASE_ERROR", "Не удалось сохранить компоновку");
+  if (!data) {
+    if (previous.updatedAt !== null) throw conflict();
+    throw new ApiError(503, "DATABASE_ERROR", "Не удалось подтвердить сохранение компоновки");
+  }
+  if (data.value !== value) throw new ApiError(503, "DATABASE_ERROR", "Не удалось подтвердить сохранение компоновки");
+  return envelope;
 }
 async function rpc(db: Db, name: string, args: Row = {}): Promise<Row> {
   const { data, error } = await db.rpc(name, args);
@@ -320,10 +381,17 @@ export async function handleRequest(request: Request, env: RuntimeEnv, injectedD
     if (route === "/api/access" && request.method === "POST") return json(await access(request, env, db), headers);
     if (route === "/api/maintenance/refresh-prices" && request.method === "POST") return json(await refreshPrices(request, env, db), headers);
     const ctx = await context(request, env, db);
-    if (route === "/api/items" && request.method === "GET") { mustAccess(ctx); return json({ items: await listItems(db, ctx), ownerPrivacy: Boolean(ctx.owner) }, headers); }
+    if (route === "/api/items" && request.method === "GET") {
+      mustAccess(ctx);
+      const [items, saved] = await Promise.all([listItems(db, ctx), readComposition(db)]);
+      const composition = ctx.owner ? saved.envelope.composition : guestComposition(saved.envelope.composition, items);
+      return json({ items, ownerPrivacy: Boolean(ctx.owner), composition }, headers);
+    }
     if (route === "/api/reservations") return json(await reservation(request, env, db, ctx), headers);
     if (!route.startsWith("/api/owner/")) throw new ApiError(404, "NOT_FOUND", "Страница не найдена");
     mustOwner(ctx);
+    if (route === "/api/owner/composition" && request.method === "GET") return json((await readComposition(db)).envelope, headers);
+    if (route === "/api/owner/composition" && request.method === "POST") return json(await saveComposition(request, db), headers);
     if (route === "/api/owner/session" && request.method === "GET") return json({ owner: ctx.owner }, headers);
     if (route === "/api/owner/stats" && request.method === "GET") return json(await rpc(db, "wishlist_stats"), headers);
     if (route === "/api/owner/items" && request.method === "GET") return json({ items: await listItems(db, ctx, true) }, headers);

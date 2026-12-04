@@ -1,0 +1,146 @@
+/* These rules affect only an explicitly saved/edited free canvas. Auto layout is unchanged. */
+.composition-canvas--manual { position: relative; width: 100%; isolation: isolate; overflow: visible; }
+.collection-v4 .composition-canvas--manual .editorial-scene.composition-canvas__plane {
+  position: absolute;
+  inset: 0 auto auto 0;
+  display: block;
+  margin: 0;
+  padding: 0;
+  min-height: 0;
+  max-width: none;
+  overflow: visible;
+  transform-origin: 0 0;
+  container-type: inline-size;
+  container-name: site-frame;
+  isolation: isolate;
+  direction: ltr;
+}
+.collection-v4 .composition-canvas--manual .editorial-scene.composition-canvas__plane .wish-card.wish-card--free {
+  display: contents;
+  position: static;
+  transform: none;
+  isolation: auto;
+  z-index: auto;
+}
+.collection-v4 .composition-canvas--manual .editorial-scene.composition-canvas__plane .wish-card.wish-card--free::before { display: none; }
+.collection-v4 .composition-canvas--manual .editorial-scene.composition-canvas__plane .wish-card .collage-visual {
+  display: grid;
+  place-items: center;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  min-height: 0;
+  max-width: none;
+  max-height: none;
+  overflow: visible;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  transition: none;
+  pointer-events: auto;
+}
+.collection-v4 .composition-canvas--manual .editorial-scene.composition-canvas__plane .wish-card .collage-visual::before {
+  content: "";
+  position: absolute;
+  top: 14%; left: 10%; width: 80%; height: 66%;
+  border-radius: 63% 37% 54% 46% / 41% 62% 38% 59%;
+  background: radial-gradient(ellipse at 38% 43%, rgb(135 87 59 / 31%), rgb(79 45 38 / 21%) 66%, transparent 84%);
+  filter: blur(7px);
+  transform: rotate(-11deg);
+  z-index: -1;
+  pointer-events: none;
+}
+.collection-v4 .composition-canvas--manual .editorial-scene.composition-canvas__plane .wish-card:nth-child(even) .collage-visual::before {
+  border-radius: 37% 63% 42% 58% / 58% 39% 61% 42%;
+  transform: rotate(13deg);
+}
+.collection-v4 .composition-canvas--manual .editorial-scene.composition-canvas__plane .wish-card .wish-card__cutout {
+  position: relative;
+  inset: auto;
+  width: min(100%, calc(var(--free-image-height) * var(--cutout-aspect, 1)));
+  height: auto;
+  max-height: 100%;
+  aspect-ratio: var(--cutout-aspect, 1);
+  margin: 0;
+  transform: none;
+}
+.collection-v4 .composition-canvas--manual .editorial-scene.composition-canvas__plane .wish-card .wish-card__crop {
+  position: relative;
+  inset: auto;
+  width: min(100%, var(--free-image-height));
+  height: auto;
+  aspect-ratio: 1;
+  max-height: 100%;
+  margin: 0;
+  transform: none;
+}
+.collection-v4 .composition-canvas--manual .editorial-scene.composition-canvas__plane .wish-card .collage-visual > img {
+  inset: 0;
+  width: 100%; height: 100%;
+  object-fit: contain;
+  padding: 0;
+  transform: none;
+}
+.collection-v4 .composition-canvas--manual .editorial-scene.composition-canvas__plane .wish-card .wish-card__fallback { width: 100%; height: 100%; max-height: none; }
+.collection-v4 .composition-canvas--manual .editorial-scene.composition-canvas__plane .wish-card .collage-label {
+  max-width: none;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  overflow: visible;
+  transition: none;
+}
+.collection-v4 .composition-canvas--manual .editorial-scene.composition-canvas__plane .wish-card[data-hero="true"] .wish-card__caption h3 {
+  font-family: var(--display);
+  font-size: clamp(1.7rem, 3.5cqw, 2.7rem);
+  line-height: .96;
+  font-weight: 400;
+  letter-spacing: -.025em;
+}
+.collection-v4 .composition-canvas--manual .editorial-scene.composition-canvas__plane .wish-card[data-hero="true"] .wish-card__price { font-size: .9rem; }
+@container site-frame (max-width: 480px) {
+  .collection-v4 .composition-canvas--manual .editorial-scene.composition-canvas__plane .wish-card[data-hero="true"] .wish-card__caption h3 { font-size: 1.65rem; line-height: .98; }
+  .collection-v4 .composition-canvas--manual .editorial-scene.composition-canvas__plane .wish-card[data-hero="true"] .wish-card__price { font-size: .76rem; }
+}
+
+/* Selection exists only in Studio; public links and reservation controls stay interactive. */
+.composition-canvas--editor { user-select: none; -webkit-user-select: none; }
+.composition-canvas--editor [data-composition-part] { touch-action: none; -webkit-touch-callout: none; }
+/* Outrank the public collage's per-element pointer rules, including nested links. */
+.collection-v4 .composition-canvas--editor .editorial-scene.editorial-scene--v5 .wish-card [data-composition-part] { pointer-events: auto; cursor: grab; }
+.collection-v4 .composition-canvas--editor .editorial-scene.editorial-scene--v5 .wish-card [data-composition-part] * { pointer-events: none; }
+.composition-canvas--editor img { -webkit-user-drag: none; }
+.composition-canvas--editor [data-composition-part]:focus-visible { outline: 1px dashed #f3c68d; outline-offset: 4px; }
+.composition-canvas__selection {
+  position: absolute;
+  z-index: 1100;
+  border: 1px solid #f0c693;
+  box-shadow: 0 0 0 1px rgb(34 19 14 / 75%);
+  pointer-events: none;
+  transform-origin: 50% 50%;
+}
+.composition-canvas .composition-canvas__handle {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  margin: 0;
+  border: 1px solid #f0c693;
+  border-radius: 50%;
+  background: #482b21;
+  color: #ffe4c2;
+  font-family: var(--sans);
+  font-size: 20px;
+  line-height: 1;
+  pointer-events: auto;
+  touch-action: none;
+}
+.composition-canvas .composition-canvas__handle--resize { right: -14px; bottom: -14px; cursor: nwse-resize; }
+.composition-canvas .composition-canvas__handle--resize::after { content: ""; width: 7px; height: 7px; border-right: 1px solid currentColor; border-bottom: 1px solid currentColor; }
+.composition-canvas .composition-canvas__handle--rotate { left: calc(50% - 14px); top: -38px; cursor: grab; }
+.composition-canvas .composition-canvas__handle:focus-visible { outline: 2px solid #fff0d4; outline-offset: 3px; }

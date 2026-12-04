@@ -362,6 +362,7 @@ export function StudioApp({
         </div>
         <div className="studio-header__owner">
           <span>{ownerLabel}</span>
+          <a href="#/compose">Компоновка витрины</a>
           <a href="#/" target="_blank" rel="noreferrer">Открыть витрину</a>
           <a href={signOutPath} onClick={(event) => { event.preventDefault(); onSignOut(); }}>Выйти</a>
         </div>

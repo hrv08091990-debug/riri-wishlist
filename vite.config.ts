@@ -3,12 +3,15 @@ import react from "@vitejs/plugin-react";
 import { fileURLToPath, URL } from "node:url";
 import path from "node:path";
 import { readFile, realpath } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { validateComposition, type CompositionDocument } from "./supabase/functions/wishlist-api/_shared/composition";
 
 const privateRoot = fileURLToPath(new URL("../private/", import.meta.url));
 const privatePreview: Plugin = {
   name: "loopback-private-design-preview",
   apply: "serve",
   configureServer(server) {
+    let previewComposition: { revision: string | null; composition: CompositionDocument } = { revision: null, composition: { version: 1, sections: {} } };
     server.middlewares.use(async (request, response, next) => {
       let pathname: string;
       try { pathname = new URL(request.url || "/", "http://localhost").pathname; }
@@ -23,12 +26,36 @@ const privatePreview: Plugin = {
         response.end(JSON.stringify({ error: message }));
       };
       if (request.headers["sec-fetch-site"] === "cross-site") { fail(403, "Локальный просмотр доступен только на этом устройстве."); return; }
-      if (!["GET", "HEAD"].includes(request.method || "GET")) { fail(403, "Это локальный просмотр оформления"); return; }
+      const compositionWrite = pathname === "/__private-preview__/api/owner/composition" && request.method === "POST";
+      if (!["GET", "HEAD"].includes(request.method || "GET") && !compositionWrite) { fail(403, "Это локальный просмотр оформления"); return; }
+      if (request.headers.origin && request.headers.origin !== `http://${request.headers.host}`) { fail(403, "Локальный просмотр доступен только на этом устройстве."); return; }
       try {
-        if (pathname === "/__private-preview__/api/items") {
-          const bytes = await readFile(path.join(privateRoot, "preview-items.json"));
+        if (pathname === "/__private-preview__/api/owner/composition") {
+          if (compositionWrite) {
+            let raw = "";
+            for await (const chunk of request) {
+              raw += chunk.toString();
+              if (Buffer.byteLength(raw) > 262144) { fail(413, "Слишком большой запрос"); return; }
+            }
+            let next;
+            try { next = JSON.parse(raw); next.composition = validateComposition(next.composition); }
+            catch { fail(400, "Некорректная компоновка"); return; }
+            if (next.revision !== previewComposition.revision) { fail(409, "Компоновка изменена в другом окне"); return; }
+            previewComposition = { revision: randomUUID(), composition: next.composition };
+          }
           response.setHeader("Content-Type", "application/json; charset=utf-8");
-          response.end(request.method === "HEAD" ? undefined : bytes);
+          response.end(request.method === "HEAD" ? undefined : JSON.stringify(previewComposition));
+          return;
+        }
+        if (pathname === "/__private-preview__/api/items" || pathname === "/__private-preview__/api/owner/items") {
+          const bytes = await readFile(path.join(privateRoot, "preview-items.json"));
+          const payload = JSON.parse(bytes.toString("utf8"));
+          payload.composition = previewComposition.composition;
+          if (pathname.includes("/owner/")) payload.items = payload.items.map((item: Record<string, unknown>) => {
+            const clean = { ...item }; delete clean.availability; delete clean.reservationState; delete clean.isMine; return clean;
+          });
+          response.setHeader("Content-Type", "application/json; charset=utf-8");
+          response.end(request.method === "HEAD" ? undefined : JSON.stringify(payload));
           return;
         }
         if (pathname.startsWith("/__private-preview__/assets/")) {
