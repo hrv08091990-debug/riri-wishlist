@@ -62,7 +62,7 @@ export function CompositionEditor() {
         apiFetch("/api/owner/composition", { signal: controller.signal }),
       ]);
       if (controller.signal.aborted) return;
-      if ([itemsResponse.status, layoutResponse.status].some(status => status === 401 || status === 403)) throw new Error("Для компоновки войдите в Studio с почтой владелицы.");
+      if ([itemsResponse.status, layoutResponse.status].some(status => status === 401 || status === 403)) throw new Error("Для компоновки войдите в Studio с паролем владелицы.");
       if (!itemsResponse.ok || !layoutResponse.ok) throw new Error("Не удалось загрузить компоновку. Повторите попытку.");
       const [catalog, envelope] = await Promise.all([itemsResponse.json(), layoutResponse.json()]) as [{items: OwnerItem[]}, CompositionEnvelope];
       if (controller.signal.aborted) return;

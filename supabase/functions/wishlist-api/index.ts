@@ -9,11 +9,14 @@ type Db = SupabaseClient;
 type Row = Record<string, unknown>;
 type Context = { owner: { email: string; displayName: string } | null; access: boolean; guestId: string | null };
 const ACCESS_SECONDS = 30 * 24 * 3600;
+const OWNER_SECONDS = 7 * 24 * 3600;
 const GUEST_SECONDS = 365 * 24 * 3600;
 const AUDIENCE = "private-wishlist";
 const TABLES = { items: "wishlist_items", settings: "wishlist_settings", events: "wishlist_events" };
 const COMPOSITION_KEY = "composition_v1";
+const OWNER_PASSWORD_KEY = "owner_password_v1";
 type CompositionEnvelope = { revision: string | null; composition: CompositionDocument };
+type OwnerPasswordSetting = { present: boolean; value: { raw: string; generation: string } | null };
 
 class ApiError extends Error {
   readonly status: number;
@@ -160,6 +163,31 @@ async function setting(db: Db, key: string): Promise<string | null> {
   if (error) throw new ApiError(503, "DATABASE_ERROR", "Не удалось обратиться к базе");
   return data?.value == null ? null : String(data.value);
 }
+function encodedBytes(value: unknown, minimum: number, maximum: number): boolean {
+  if (typeof value !== "string" || !/^[A-Za-z0-9_-]+$/u.test(value) || value.length > Math.ceil(maximum * 4 / 3)) return false;
+  try {
+    const normal = value.replaceAll("-", "+").replaceAll("_", "/");
+    const decoded = atob(normal.padEnd(Math.ceil(normal.length / 4) * 4, "="));
+    return decoded.length >= minimum && decoded.length <= maximum && btoa(decoded).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/u, "") === value;
+  } catch { return false; }
+}
+async function ownerPasswordSetting(db: Db): Promise<OwnerPasswordSetting> {
+  const { data, error } = await db.from(TABLES.settings).select("value").eq("key", OWNER_PASSWORD_KEY).maybeSingle();
+  if (error) throw new ApiError(503, "DATABASE_ERROR", "Не удалось проверить доступ");
+  if (!data) return { present: false, value: null };
+  // An existing but damaged setting must never re-enable the legacy email login.
+  const invalid = { present: true, value: null };
+  if (typeof data.value !== "string" || data.value.length > 4096) return invalid;
+  try {
+    const stored: unknown = JSON.parse(data.value);
+    if (!stored || typeof stored !== "object" || Array.isArray(stored)) return invalid;
+    const value = stored as Row;
+    if (value.version !== 1 || !encodedBytes(value.salt, 16, 64) || !encodedBytes(value.hash, 32, 32) ||
+      typeof value.iterations !== "number" || !Number.isSafeInteger(value.iterations) || value.iterations < 100000 || value.iterations > 1000000 ||
+      typeof value.generation !== "string" || !/^[A-Za-z0-9_-]{1,100}$/u.test(value.generation)) return invalid;
+    return { present: true, value: { raw: data.value, generation: value.generation } };
+  } catch { return invalid; }
+}
 function guestComposition(document: CompositionDocument, items: Row[]): CompositionDocument {
   const activeIds = new Set(items.filter(item => item.lifecycle === "active").map(item => String(item.id)));
   return {
@@ -245,6 +273,16 @@ async function context(request: Request, env: RuntimeEnv, db: Db): Promise<Conte
     const generation = await setting(db, "guest_access_generation") ?? "1";
     return { owner: null, access: ownToken.generation === generation, guestId };
   }
+  const ownerPassword = await ownerPasswordSetting(db);
+  if (ownerPassword.present) {
+    const issued = ownToken?.iat, expires = ownToken?.exp;
+    const valid = ownerPassword.value && ownToken?.v === 1 && ownToken.purpose === "owner" && ownToken.aud === AUDIENCE &&
+      ownToken.generation === ownerPassword.value.generation && typeof issued === "number" && Number.isSafeInteger(issued) && issued >= 0 && issued <= now() + 60 &&
+      typeof expires === "number" && expires > issued && expires - issued <= OWNER_SECONDS;
+    return { owner: valid ? { email: "", displayName: "Riri" } : null, access: Boolean(valid), guestId };
+  }
+  // Project capabilities cannot be substituted for an Auth JWT during migration.
+  if (ownToken || bearer.split(".").length === 2) return { owner: null, access: false, guestId };
   // Only the Auth server's verified result is trusted, never browser identity headers.
   const { data, error } = await db.auth.getUser(bearer);
   const user = error ? null : data.user;
@@ -313,6 +351,26 @@ async function access(request: Request, env: RuntimeEnv, db: Db): Promise<Row> {
   ]);
   return { ok: true, accessToken, guestToken, expiresAt };
 }
+async function ownerLogin(request: Request, env: RuntimeEnv, db: Db): Promise<Row> {
+  const input = await body(request), password = input.password;
+  // A password is exact input; spaces must not silently change its meaning.
+  if (typeof password !== "string" || password.length === 0 || password.length > 1024) throw new ApiError(400, "INVALID_INPUT", "Введите пароль");
+  const window = Math.floor(now() / 900) * 900;
+  const ip = request.headers.get("x-forwarded-for")?.split(",")[0].trim() ?? "unknown";
+  const bucket = await sha256(ip);
+  const [attempt, globalAttempt] = await Promise.all([
+    db.rpc("wishlist_access_attempt", { p_bucket: `owner:${bucket}:${window}`, p_window: window }),
+    db.rpc("wishlist_access_attempt", { p_bucket: `owner:global:${window}`, p_window: window }),
+  ]);
+  if (attempt.error || globalAttempt.error || !Number.isSafeInteger(attempt.data) || attempt.data < 1 || !Number.isSafeInteger(globalAttempt.data) || globalAttempt.data < 1) throw new ApiError(503, "DATABASE_ERROR", "Не удалось проверить доступ");
+  if (attempt.data > 8 || globalAttempt.data > 80) throw new ApiError(429, "RATE_LIMITED", "Слишком много попыток. Попробуйте позже");
+  const configured = await ownerPasswordSetting(db);
+  if (!configured.value) throw new ApiError(503, "OWNER_LOGIN_UNAVAILABLE", "Вход владелицы пока недоступен");
+  if (!await verifyAccessCode(password, configured.value.raw, "")) throw new ApiError(401, "OWNER_PASSWORD_INVALID", "Пароль не подошёл");
+  const issued = now(), expiresAt = issued + OWNER_SECONDS;
+  const ownerToken = await signToken({ v: 1, purpose: "owner", aud: AUDIENCE, generation: configured.value.generation, iat: issued, exp: expiresAt }, required(env, "WISHLIST_SESSION_SECRET"));
+  return { ownerToken, expiresAt, owner: { displayName: "Riri" } };
+}
 async function cancellationEmail(env: RuntimeEnv, to: string | null, cancelUrl: string, title: string): Promise<string> {
   if (!to || !env.RESEND_API_KEY || !env.MAIL_FROM) return "not_configured";
   const escaped = (value: string) => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
@@ -379,6 +437,7 @@ export async function handleRequest(request: Request, env: RuntimeEnv, injectedD
     const path = new URL(request.url).pathname, apiAt = path.indexOf("/api/"), route = apiAt < 0 ? path : path.slice(apiAt).replace(/\/$/u, "");
     const db = injectedDb ?? createClient(required(env, "SUPABASE_URL"), required(env, "SUPABASE_SERVICE_ROLE_KEY"), { auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false } });
     if (route === "/api/access" && request.method === "POST") return json(await access(request, env, db), headers);
+    if (route === "/api/owner/login" && request.method === "POST") return json(await ownerLogin(request, env, db), headers);
     if (route === "/api/maintenance/refresh-prices" && request.method === "POST") return json(await refreshPrices(request, env, db), headers);
     const ctx = await context(request, env, db);
     if (route === "/api/items" && request.method === "GET") {

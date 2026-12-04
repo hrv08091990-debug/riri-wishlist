@@ -1,5 +1,6 @@
-import { apiBaseUrl, configurationError, publicSupabaseKey, supabase } from "./supabase";
+import { apiBaseUrl, configurationError, publicSupabaseKey } from "./supabase";
 import { isPrivatePreview } from "./assets";
+import { clearOwnerSession, getOwnerAuth, invalidateOwnerSession, saveOwnerSession } from "./owner-session";
 
 const ACCESS_KEY = "riri-wishlist.guest-access.v1";
 const GUEST_KEY = "riri-wishlist.guest-identity.v1";
@@ -13,29 +14,46 @@ export function clearGuestAccess(): void { try { localStorage.removeItem(ACCESS_
 export async function apiFetch(path: string, options: RequestInit = {}): Promise<Response> {
   if (!path.startsWith("/api/")) throw new Error("Некорректный путь API.");
   if (import.meta.env.DEV && isPrivatePreview()) return fetch(`/__private-preview__${path}`, { ...options, credentials: "omit", cache: "no-store" });
-  if (configurationError || !supabase) throw new Error(configurationError || "Не настроено подключение к базе.");
-  const { data, error } = await supabase.auth.getSession();
-  if (error) throw new Error("Не удалось проверить сеанс. Обновите страницу и войдите снова.");
-  const ownerToken = data.session?.access_token;
-  const accessToken = ownerToken || readStored(ACCESS_KEY);
+  if (configurationError) throw new Error(configurationError);
+  const owner = getOwnerAuth();
+  const loggingIn = path === "/api/owner/login";
+  // An expired owner must not fall through to a remembered guest token and see surprises.
+  if (!loggingIn && (owner.status === "locked" || (path.startsWith("/api/owner/") && owner.status !== "authenticated"))) {
+    return Response.json({ code: "OWNER_REQUIRED", message: "Введите пароль владелицы, чтобы продолжить." }, { status: 403 });
+  }
+  const ownerToken = !loggingIn && owner.status === "authenticated" ? owner.token : null;
+  const accessToken = loggingIn ? null : ownerToken || readStored(ACCESS_KEY);
   const identity = readStored(GUEST_KEY);
   const headers = new Headers(options.headers);
   headers.set("apikey", publicSupabaseKey);
   if (accessToken) headers.set("Authorization", `Bearer ${accessToken}`);
-  if (identity) headers.set("X-Wishlist-Guest", identity);
+  else headers.delete("Authorization");
+  if (identity && !ownerToken && !loggingIn) headers.set("X-Wishlist-Guest", identity);
+  else headers.delete("X-Wishlist-Guest");
   const response = await fetch(`${apiBaseUrl}${path}`, { ...options, headers, credentials: "omit", cache: "no-store" });
+  if (ownerToken && (response.status === 401 || response.status === 403)) {
+    const body = await response.clone().json().catch(() => ({})) as { error?: string; code?: string };
+    if (body.error === "OWNER_REQUIRED" || body.code === "OWNER_REQUIRED" || response.status === 401) invalidateOwnerSession(ownerToken);
+  }
   if (path === "/api/access" && response.ok) {
     const body = await response.clone().json() as { accessToken?: string; guestToken?: string };
     if (!body.accessToken || !body.guestToken) throw new Error("Сервер не подтвердил безопасный вход.");
     writeStored(GUEST_KEY, body.guestToken);
     writeStored(ACCESS_KEY, body.accessToken);
   }
-  if (!ownerToken && response.status === 401 && path !== "/api/access") clearGuestAccess();
+  if (!ownerToken && !loggingIn && response.status === 401 && path !== "/api/access") clearGuestAccess();
   return response;
 }
+
+export async function signInOwner(password: string): Promise<void> {
+  const response = await apiFetch("/api/owner/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password }) });
+  const body = await response.json().catch(() => ({})) as { ownerToken?: string; expiresAt?: number; owner?: { displayName?: string } };
+  if (!response.ok) throw new Error(response.status === 429 ? "Слишком много попыток. Подождите немного и попробуйте снова." : response.status === 401 ? "Пароль не подошёл. Попробуйте ещё раз." : response.status === 503 ? "Вход пока недоступен. Попробуйте позже." : "Не удалось войти. Проверьте соединение и повторите попытку.");
+  if (!body.ownerToken || typeof body.expiresAt !== "number" || !body.owner) throw new Error("Сервер не подтвердил вход. Попробуйте ещё раз.");
+  saveOwnerSession(body.ownerToken, body.expiresAt);
+}
+
 export async function signOutOwner(): Promise<void> {
-  if (!supabase) return;
-  const { error } = await supabase.auth.signOut({ scope: "local" });
-  if (error) throw new Error("Не удалось выйти из Studio. Повторите попытку.");
+  clearOwnerSession();
   window.location.hash = "#/studio";
 }
