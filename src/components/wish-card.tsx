@@ -17,24 +17,10 @@ function isMine(item: WishItem): boolean {
   return item.availability?.isMine ?? item.isMine ?? false;
 }
 
-function priceOf(item: WishItem): number | null {
-  const raw = item.roundedPriceRub ?? item.priceRub ?? item.priceExact;
-  return typeof raw === "number" && Number.isFinite(raw) ? raw : null;
-}
-
 function validImageCrop(crop: ImageCrop | null | undefined): ImageCrop | null {
   if (!crop || ![crop.x, crop.y, crop.width, crop.height].every(Number.isFinite)) return null;
   if (crop.x < 0 || crop.y < 0 || crop.width <= 0 || crop.height <= 0 || crop.x + crop.width > 1.001 || crop.y + crop.height > 1.001) return null;
   return crop;
-}
-
-function formatPrice(item: WishItem): string {
-  const price = priceOf(item);
-  if (price === null) return "цена по ссылке";
-  const rounded = Math.round(price / 100) * 100;
-  const text = `${item.title} ${item.variant ?? ""}`.toLowerCase();
-  const unit = /набор|комплект/.test(text) ? "набор" : /серьг/.test(text) ? "пара" : "шт.";
-  return "≈ " + new Intl.NumberFormat("ru-RU").format(rounded) + " ₽ / " + unit;
 }
 
 function safeExternalUrl(value: string): string {
@@ -71,7 +57,6 @@ export function WishCard({ item, index, slot, ownerPrivacy, onReserve, onChanged
   const imageZoom = 1;
   const imageCrop = validImageCrop(item.imageCrop);
   const cropStyle = imageCrop ? { "--cutout-aspect": imageCrop.width / imageCrop.height * sourceAspect } as CSSProperties : undefined;
-  const stalePriceNote = item.priceNote?.startsWith("Последняя известная") ?? false;
   const imagePlacement: CSSProperties | undefined = placement ? { position: "absolute", left: placement.image.x, top: placement.image.y, width: placement.image.width, height: placement.image.height, transform: `translate(-50%, -50%) rotate(${placement.image.rotation}deg)`, transformOrigin: "50% 50%", zIndex: placement.image.z, "--free-image-height": `${placement.image.height}px` } as CSSProperties : undefined;
   const labelPlacement: CSSProperties | undefined = placement ? { position: "absolute", left: placement.label.x, top: placement.label.y, width: placement.label.width, minHeight: placement.label.height, transform: "none", zIndex: placement.label.z } : undefined;
   async function reservationAction(action: "purchased" | "cancel") {
@@ -96,7 +81,7 @@ export function WishCard({ item, index, slot, ownerPrivacy, onReserve, onChanged
       <span className="wish-card__shade" aria-hidden="true" />
       {closed && <p className="wish-card__state">{state === "purchased" ? "Уже куплено" : "Уже выбрано"}</p>}
     </a>
-    <div className="collage-label" style={labelPlacement} data-composition-part="label" data-item-id={item.id} data-testid={"composition-label-" + item.id} tabIndex={editor ? 0 : undefined} role={editor ? "button" : undefined} aria-label={editor ? "Выбрать подпись: " + item.title : undefined}><div className="wish-card__caption"><h3><a href={editor ? undefined : safeExternalUrl(item.sourceUrl)} target={editor ? undefined : "_blank"} rel="noreferrer noopener" tabIndex={editor ? -1 : undefined}>{item.title}</a></h3><p className="wish-card__price" title={item.priceCheckedAt ? "Цена по данным на " + new Intl.DateTimeFormat("ru-RU", { timeZone: "Europe/Moscow" }).format(new Date(item.priceCheckedAt * 1000)) : undefined}>{formatPrice(item)}</p>{item.priceNote && priceOf(item) !== null && <p className="wish-card__price-note" title={stalePriceNote ? item.priceNote : undefined}>{stalePriceNote ? "Скидка не проверена" : item.priceNote}</p>}</div>
+    <div className="collage-label" style={labelPlacement} data-composition-part="label" data-item-id={item.id} data-testid={"composition-label-" + item.id} tabIndex={editor ? 0 : undefined} role={editor ? "button" : undefined} aria-label={editor ? "Выбрать подпись: " + item.title : undefined}><div className="wish-card__caption"><h3><a href={editor ? undefined : safeExternalUrl(item.sourceUrl)} target={editor ? undefined : "_blank"} rel="noreferrer noopener" tabIndex={editor ? -1 : undefined}>{item.title}</a></h3></div>
     {editor ? <div className="wish-card__actions"><GiftButton tabIndex={-1} aria-hidden="true" sparkle={index % 3 === 0}>Это подарю я</GiftButton></div> : !ownerPrivacy && <div className="wish-card__actions">
       {mine ? <div className="mine-actions">{mineStatus === "reserved" ? <button type="button" disabled={busy} onClick={() => void reservationAction("purchased")}>Уже куплено</button> : <span className="wish-card__unavailable">вы уже отметили купленным</span>}<button type="button" className="button-quiet" disabled={busy} onClick={() => void reservationAction("cancel")}>Снять мою бронь</button></div> : state === "available" || state === "partial" ? <GiftButton onClick={onReserve} sparkle={index % 3 === 0}>Это подарю я</GiftButton> : <span className="wish-card__unavailable">это желание уже выбрали</span>}
     </div>}</div>

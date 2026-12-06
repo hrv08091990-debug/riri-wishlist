@@ -116,14 +116,6 @@ async function parseJson<T>(response: Response): Promise<T & ApiPayload> {
   }
 }
 
-function itemPrice(item: StudioItem): string {
-  const raw = item.priceExact ?? item.priceRub;
-  if (typeof raw !== "number" || !Number.isFinite(raw)) return "цена не указана";
-  const text = `${item.title} ${item.variant ?? ""}`.toLowerCase();
-  const unit = /набор|комплект/.test(text) ? "набор" : /серьг/.test(text) ? "пара" : "шт.";
-  return "≈ " + new Intl.NumberFormat("ru-RU").format(Math.round(raw / 100) * 100) + " ₽ / " + unit;
-}
-
 function lifecycleLabel(item: StudioItem): string {
   const state = item.lifecycle ?? item.status ?? "active";
   if (state === "received") return "получено";
@@ -255,7 +247,7 @@ export function StudioApp({
       });
       setDraftReady(true);
       setNotice(
-        ["Ссылка прочитана. Проверьте карточку перед публикацией.", ...(payload.draft.warnings ?? [])].join(" "),
+        ["Ссылка прочитана. Проверьте карточку перед публикацией.", ...(payload.draft.warnings ?? []).filter(warning => !/цен[аыуеой]|валют/iu.test(warning))].join(" "),
       );
     } catch (error) {
       setDraft({ ...EMPTY_DRAFT, sourceUrl: importUrl });
@@ -401,7 +393,7 @@ export function StudioApp({
           <p className="eyebrow">новое желание</p>
           <h2 id="add-title">Ссылка превращается в карточку</h2>
           <p>
-            Сначала загружаем данные, затем проверяем изображение, цену и вариант.
+            Сначала загружаем данные, затем проверяем изображение и вариант.
             Только после этого карточка появится на витрине.
           </p>
         </div>
@@ -583,25 +575,6 @@ function DraftForm({
             {CATEGORIES.map((category) => <option key={category}>{category}</option>)}
           </select>
         </label>
-        <label>
-          Цена за позицию со скидкой, ₽
-          <input
-            type="number"
-            min="0"
-            step="1"
-            value={draft.priceExact}
-            onChange={(event) => field("priceExact", event.target.value)}
-          />
-          <small>Цена за одну штуку, пару или полный набор. Количество задаётся отдельно.</small>
-        </label>
-        <label>
-          Условие цены
-          <input
-            value={draft.priceNote}
-            maxLength={240}
-            onChange={(event) => field("priceNote", event.target.value)}
-          />
-        </label>
         <label className="field-wide">
           Вариант или комплектация
           <input value={draft.variant} onChange={(event) => field("variant", event.target.value)} />
@@ -690,7 +663,6 @@ function StudioItemRow({
             item.color && `цвет: ${item.color}`,
             `${item.desiredQuantity ?? item.quantity ?? 1} шт.`,
             item.allowAlternatives ? "аналоги допустимы" : null,
-            itemPrice(item),
           ]
             .filter(Boolean)
             .join(" · ")}
