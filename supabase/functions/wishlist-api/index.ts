@@ -297,12 +297,15 @@ function mustGuest(ctx: Context): string {
   if (!ctx.guestId) throw new ApiError(401, "IDENTITY_REQUIRED", "Введите код ещё раз, чтобы восстановить гостевой сеанс");
   return ctx.guestId;
 }
-async function itemView(row: Row, db: Db, owner: boolean, neutral = false): Promise<Row> {
+async function itemView(row: Row, db: Db, owner: boolean, neutral = false, signedImages?: ReadonlyMap<string, string | null>): Promise<Row> {
   const storagePath = row.image_storage_path ? validImagePath(String(row.image_storage_path)) : null;
   let imageUrl = row.image_url ? String(row.image_url) : null;
   if (storagePath) {
-    const { data, error } = await db.storage.from("wishlist-images").createSignedUrl(storagePath, 3600);
-    imageUrl = error ? null : data.signedUrl;
+    if (signedImages) imageUrl = signedImages.get(storagePath) ?? null;
+    else {
+      const { data, error } = await db.storage.from("wishlist-images").createSignedUrl(storagePath, 3600);
+      imageUrl = error ? null : data.signedUrl;
+    }
   }
   const desired = Number(row.desired_quantity), reserved = neutral ? 0 : Number(row.reserved_quantity ?? 0), purchased = neutral ? 0 : Number(row.purchased_quantity ?? 0), mine = neutral ? 0 : Number(row.mine_quantity ?? 0), mineRank = neutral ? 0 : Number(row.mine_status_rank ?? 0);
   const exact = row.price_exact == null ? null : Number(row.price_exact);
@@ -320,17 +323,30 @@ async function itemView(row: Row, db: Db, owner: boolean, neutral = false): Prom
   else value.availability = { desired, reserved, purchased, remaining: Math.max(0, desired - reserved), state: purchased >= desired ? "purchased" : reserved >= desired ? "reserved" : reserved > 0 ? "partial" : "available", isMine: mine > 0, mineStatus: mineRank === 2 ? "purchased" : mineRank === 1 ? "reserved" : null };
   return value;
 }
+async function itemViews(rows: Row[], db: Db, owner: boolean, neutral = false): Promise<Row[]> {
+  const paths = [...new Set(rows.flatMap(row => row.image_storage_path ? [validImagePath(String(row.image_storage_path))] : []))];
+  const images = new Map<string, string | null>(paths.map(path => [path, null]));
+  if (paths.length) {
+    // One Storage round trip per catalogue, after access verification. A failed
+    // object stays unavailable without hiding the other wishes or exposing it.
+    const { data, error } = await db.storage.from("wishlist-images").createSignedUrls(paths, 3600);
+    if (!error) for (const image of data ?? []) {
+      if (image.path && images.has(image.path) && !image.error && image.signedUrl) images.set(image.path, image.signedUrl);
+    }
+  }
+  return Promise.all(rows.map(row => itemView(row, db, owner, neutral, images)));
+}
 async function listItems(db: Db, ctx: Context, ownerList = false): Promise<Row[]> {
   if (ownerList || ctx.owner) {
     let query = db.from(TABLES.items).select("*").order("sort_order").order("id");
     if (!ownerList) query = query.eq("lifecycle", "active");
     const { data, error } = await query;
     if (error) throw new ApiError(503, "DATABASE_ERROR", "Не удалось загрузить желания");
-    return Promise.all((data ?? []).map(row => itemView(row as Row, db, ownerList, true)));
+    return itemViews((data ?? []) as Row[], db, ownerList, true);
   }
   const { data, error } = await db.rpc("wishlist_public_items", { p_guest_id: ctx.guestId ?? "" });
   if (error) throw new ApiError(503, "DATABASE_ERROR", "Не удалось загрузить желания");
-  return Promise.all(((data ?? []) as Row[]).map(row => itemView(row, db, false)));
+  return itemViews((data ?? []) as Row[], db, false);
 }
 async function access(request: Request, env: RuntimeEnv, db: Db): Promise<Row> {
   const input = await body(request), code = string(input.code, 160, true)!;

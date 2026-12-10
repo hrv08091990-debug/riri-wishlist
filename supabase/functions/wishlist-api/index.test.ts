@@ -12,8 +12,8 @@ const env: RuntimeEnv = {
 const guestId = "00000000-0000-4000-8000-000000000001";
 const sample = { id: "fixture-item", title: "Fixture wish", brand: null, description: null, category: "Fixture", source_url: "https://example.test/product", image_url: null, image_storage_path: "catalog/opaque.webp", price_exact: 1499, currency: "RUB", size: null, color: null, variant: null, desired_quantity: 1, priority: 0, allow_alternatives: false, lifecycle: "active", card_size: "standard", sort_order: 1, price_checked_at: 1000, created_at: 1000, updated_at: 1000 };
 
-function fakeDb(options: { generation?: string; owner?: boolean; rows?: Record<string, unknown>[] } = {}) {
-  const state = { rpcNames: [] as string[], savedItems: [] as Record<string, unknown>[], priceUpdates: [] as Record<string, unknown>[], signedImages: 0, authCalls: 0, tables: [] as string[] };
+function fakeDb(options: { generation?: string; owner?: boolean; rows?: Record<string, unknown>[]; signingError?: boolean; missingImages?: string[] } = {}) {
+  const state = { rpcNames: [] as string[], savedItems: [] as Record<string, unknown>[], priceUpdates: [] as Record<string, unknown>[], signedImages: 0, signedBatches: 0, signedPaths: [] as string[], authCalls: 0, tables: [] as string[] };
   const rows: Record<string, unknown>[] = options.rows ?? [{ ...sample }];
   function builder(table: string) {
     const filters: Record<string, unknown> = {};
@@ -34,7 +34,14 @@ function fakeDb(options: { generation?: string; owner?: boolean; rows?: Record<s
   const db = {
     from(table: string) { state.tables.push(table); return builder(table); },
     auth: { getUser() { state.authCalls++; return Promise.resolve({ data: { user: options.owner ? { email: "owner@example.test", email_confirmed_at: "2026-01-01", user_metadata: { full_name: "Fixture owner" } } : null }, error: null }); } },
-    storage: { from() { return { createSignedUrl() { state.signedImages++; return Promise.resolve({ data: { signedUrl: "https://storage.example.test/private-image" }, error: null }); } }; } },
+    storage: { from(bucket: string) { assert.equal(bucket, "wishlist-images"); return {
+      createSignedUrl() { state.signedImages++; return Promise.resolve({ data: { signedUrl: "https://storage.example.test/private-image" }, error: null }); },
+      createSignedUrls(paths: string[], expiresIn: number) {
+        assert.equal(expiresIn, 3600);
+        state.signedBatches++; state.signedImages += paths.length; state.signedPaths.push(...paths);
+        return Promise.resolve({ data: options.signingError ? null : [...paths].reverse().map(path => options.missingImages?.includes(path) ? { path, signedUrl: "", error: "Object not found" } : { path, signedUrl: `https://storage.example.test/${path}`, error: null }), error: options.signingError ? { message: "Storage unavailable" } : null });
+      },
+    }; } },
     rpc(name: string, args: Record<string, unknown>) {
       state.rpcNames.push(name);
       if (name === "wishlist_access_attempt") return Promise.resolve({ data: 1, error: null });
@@ -108,6 +115,51 @@ test("owner public view is neutral and never reads reservation aggregates", asyn
   assert.deepEqual(result.items[0].availability, { desired: 1, reserved: 0, purchased: 0, remaining: 1, state: "available", isMine: false, mineStatus: null });
   assert.equal(state.rpcNames.includes("wishlist_public_items"), false);
 });
+
+test("catalogue signs unique private images in one request and maps results by path", async () => {
+  const rows = [
+    { ...sample, id: "first", image_storage_path: "catalog/first.webp" },
+    { ...sample, id: "second", image_storage_path: "catalog/second.webp" },
+    { ...sample, id: "same-image", image_storage_path: "catalog/first.webp" },
+    { ...sample, id: "external", image_storage_path: null, image_url: "https://example.test/external.webp" },
+    { ...sample, id: "no-image", image_storage_path: null },
+  ];
+  const { db, state } = fakeDb({ rows });
+  const response = await handleRequest(request("/api/items", "GET", await guestHeaders()), env, db);
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("Cache-Control")!, /no-store/u);
+  const result = await response.json();
+  assert.equal(state.signedBatches, 1);
+  assert.deepEqual(state.signedPaths, ["catalog/first.webp", "catalog/second.webp"]);
+  assert.deepEqual(result.items.map((item: { imageUrl: string | null }) => item.imageUrl), [
+    "https://storage.example.test/catalog/first.webp", "https://storage.example.test/catalog/second.webp",
+    "https://storage.example.test/catalog/first.webp", "https://example.test/external.webp", null,
+  ]);
+  assert.equal(result.items.every((item: Record<string, unknown>) => !("imageSource" in item)), true);
+});
+
+test("failed private image signing preserves the catalogue without fallback public URLs", async () => {
+  const rows = [sample, { ...sample, id: "missing", image_storage_path: "catalog/missing.webp" }];
+  const partial = fakeDb({ rows, missingImages: ["catalog/missing.webp"] });
+  const response = await handleRequest(request("/api/items", "GET", await guestHeaders()), env, partial.db);
+  const result = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(result.items[0].imageUrl, "https://storage.example.test/catalog/opaque.webp");
+  assert.equal(result.items[1].imageUrl, null);
+  assert.equal(partial.state.signedBatches, 1);
+  const failed = fakeDb({ rows, signingError: true });
+  const unavailable = await handleRequest(request("/api/items", "GET", await guestHeaders()), env, failed.db);
+  assert.equal(unavailable.status, 200);
+  assert.deepEqual((await unavailable.json()).items.map((item: { imageUrl: unknown }) => item.imageUrl), [null, null]);
+  assert.equal(failed.state.signedBatches, 1);
+});
+
+test("catalogues without private images skip Storage entirely", async () => {
+  const { db, state } = fakeDb({ rows: [{ ...sample, image_storage_path: null }] });
+  assert.equal((await handleRequest(request("/api/items", "GET", await guestHeaders()), env, db)).status, 200);
+  assert.equal(state.signedBatches, 0);
+  assert.equal(state.signedImages, 0);
+});
 test("owner cannot mutate reservations even with a cancellation token", async () => {
   const { db, state } = fakeDb({ owner: true });
   for (const method of ["POST", "PATCH", "DELETE"]) assert.equal((await handleRequest(request("/api/reservations", method, { Authorization: "Bearer verified-owner-fixture" }, { itemId: "fixture-item", token: "fixture-capability", action: "purchased" }), env, db)).status, 403);
@@ -130,7 +182,7 @@ test("owner form has a persistent private source separate from preview URL", asy
   const { db } = fakeDb({ owner: true });
   const response = await handleRequest(request("/api/owner/items", "GET", { Authorization: "Bearer verified-owner-fixture" }), env, db), result = await response.json();
   assert.equal(result.items[0].imageSource, "storage://catalog/opaque.webp");
-  assert.equal(result.items[0].imageUrl, "https://storage.example.test/private-image"); assert.equal("availability" in result.items[0], false);
+  assert.equal(result.items[0].imageUrl, "https://storage.example.test/catalog/opaque.webp"); assert.equal("availability" in result.items[0], false);
 });
 test("owner writes reject nonpublic URLs before mutation", async () => {
   const { db, state } = fakeDb({ owner: true });

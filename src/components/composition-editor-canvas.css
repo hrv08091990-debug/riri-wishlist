@@ -93,14 +93,14 @@
 }
 .collection-v4 .composition-canvas--manual .editorial-scene.composition-canvas__plane .wish-card[data-hero="true"] .wish-card__caption h3 {
   font-family: var(--display);
-  font-size: clamp(1.7rem, 3.5cqw, 2.7rem);
+  font-size: clamp(1.05rem, 1.75cqw, 1.4rem);
   line-height: .96;
   font-weight: 400;
   letter-spacing: -.025em;
 }
 .collection-v4 .composition-canvas--manual .editorial-scene.composition-canvas__plane .wish-card[data-hero="true"] .wish-card__price { font-size: .9rem; }
 @container site-frame (max-width: 480px) {
-  .collection-v4 .composition-canvas--manual .editorial-scene.composition-canvas__plane .wish-card[data-hero="true"] .wish-card__caption h3 { font-size: 1.65rem; line-height: .98; }
+  .collection-v4 .composition-canvas--manual .editorial-scene.composition-canvas__plane .wish-card[data-hero="true"] .wish-card__caption h3 { font-size: 1.05rem; line-height: 1; }
   .collection-v4 .composition-canvas--manual .editorial-scene.composition-canvas__plane .wish-card[data-hero="true"] .wish-card__price { font-size: .76rem; }
 }
 

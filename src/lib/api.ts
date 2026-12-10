@@ -1,5 +1,6 @@
 import { apiBaseUrl, configurationError, publicSupabaseKey } from "./supabase";
 import { isPrivatePreview } from "./assets";
+import { clearImageUrlCache } from "./image-identity";
 import { clearOwnerSession, getOwnerAuth, invalidateOwnerSession, saveOwnerSession } from "./owner-session";
 
 const ACCESS_KEY = "riri-wishlist.guest-access.v1";
@@ -9,7 +10,7 @@ function writeStored(key: string, value: string): void {
   try { localStorage.setItem(key, value); }
   catch { throw new Error("Браузер не разрешает сохранить вход. Разрешите локальное хранилище для этого сайта."); }
 }
-export function clearGuestAccess(): void { try { localStorage.removeItem(ACCESS_KEY); } catch { /* Already unavailable. */ } }
+export function clearGuestAccess(): void { clearImageUrlCache(); try { localStorage.removeItem(ACCESS_KEY); } catch { /* Already unavailable. */ } }
 
 export async function apiFetch(path: string, options: RequestInit = {}): Promise<Response> {
   if (!path.startsWith("/api/")) throw new Error("Некорректный путь API.");
@@ -55,5 +56,6 @@ export async function signInOwner(password: string): Promise<void> {
 
 export async function signOutOwner(): Promise<void> {
   clearOwnerSession();
+  clearImageUrlCache();
   window.location.hash = "#/studio";
 }

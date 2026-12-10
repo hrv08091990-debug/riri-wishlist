@@ -11,7 +11,7 @@ import {
 import { ViewportLayer } from "@/components/viewport-layer";
 import { apiFetch } from "@/lib/api";
 import { assetUrl } from "@/lib/assets";
-import { reusableSignedImageUrl } from "@/lib/image-identity";
+import { clearImageUrlCache, rememberSignedImageUrls, reusableSignedImageUrl } from "@/lib/image-identity";
 import { COLLECTION_CATEGORIES, collectionCategory } from "@/lib/categories";
 import type { WishItem } from "@/lib/wish-item";
 export type { WishItem } from "@/lib/wish-item";
@@ -59,6 +59,7 @@ export function WishlistApp() {
       const response = await apiFetch("/api/items", { signal: controller.signal });
       if (controller.signal.aborted) return;
       if (response.status === 401 || response.status === 403) {
+        clearImageUrlCache();
         setAccessRequired(true);
         setItems([]);
         setComposition(null);
@@ -67,7 +68,7 @@ export function WishlistApp() {
       const payload = await readJson<{ items?: WishItem[]; ownerPrivacy?: boolean; composition?: unknown }>(response);
       if (controller.signal.aborted) return;
       if (!response.ok) throw new Error(payload.message || payload.error || "Не удалось загрузить коллекцию");
-      const incomingItems = Array.isArray(payload.items) ? payload.items : [];
+      const incomingItems = rememberSignedImageUrls(Array.isArray(payload.items) ? payload.items : []);
       setItems(previous => {
         const byId = new Map(previous.map(item => [item.id, item]));
         return incomingItems.map(item => {
@@ -132,7 +133,7 @@ export function WishlistApp() {
       </nav>
 
       <div className="collection-note">
-        {ownerPrivacy ? <p>Витрина без подсказок — чтобы сохранить сюрприз. <a href="#/studio">Управление коллекцией</a></p> : <p>Выберите желание и погасите над ним свет —<br />пусть оно останется вашим маленьким секретом.</p>}
+        {ownerPrivacy ? <p>Кнопки показаны как для гостей. Выбранные подарки скрыты — сюрприз сохранён. <a href="#/studio">Управление коллекцией</a></p> : <p>Выберите желание и погасите над ним свет —<br />пусть оно останется вашим маленьким секретом.</p>}
       </div>
 
       {loading ? <LoadingCollection /> : items.length === 0 ? <EmptyCollection notice={notice} /> : (
@@ -156,7 +157,7 @@ function categoryAnchor(category: string): string {
 }
 
 function CollectionAtmosphere() {
-  return <div className="collection-atmosphere" aria-hidden="true"><div className="collection-atmosphere__canvas" style={{ backgroundImage: "url(" + assetUrl("atmosphere-v2.png") + ")" }}><span className="collection-atmosphere__silk" /><span className="collection-atmosphere__glow" /><span className="collection-atmosphere__grain" /></div></div>;
+  return <div className="collection-atmosphere" aria-hidden="true"><div className="collection-atmosphere__canvas" style={{ backgroundImage: "url(" + assetUrl("atmosphere-v3.webp") + ")" }}><span className="collection-atmosphere__silk" /><span className="collection-atmosphere__glow" /><span className="collection-atmosphere__grain" /></div></div>;
 }
 
 function AccessGate({ onUnlocked }: { onUnlocked: () => Promise<void> }) {

@@ -25,3 +25,34 @@ export function reusableSignedImageUrl(current?: string | null, incoming?: strin
   } catch { /* An unknown token format is renewed instead of guessed. */ }
   return incoming;
 }
+
+const IMAGE_CACHE_KEY = "riri-wishlist.image-urls.v1";
+type ImageUrlStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+function imageUrlStorage(): ImageUrlStorage | null {
+  try { return typeof window === "undefined" ? null : window.sessionStorage; }
+  catch { return null; }
+}
+
+export function clearImageUrlCache(storage = imageUrlStorage()): void {
+  try { storage?.removeItem(IMAGE_CACHE_KEY); } catch { /* Optional performance cache. */ }
+}
+
+/** Use only after a successful authorised catalog response. Never cache items or reservation state. */
+export function rememberSignedImageUrls<T extends { id: string; imageUrl?: string | null }>(items: T[], storage = imageUrlStorage(), now = Date.now()): T[] {
+  const cached = new Map<string, string>();
+  try {
+    const raw = storage?.getItem(IMAGE_CACHE_KEY);
+    const rows: unknown = raw && raw.length < 500_000 ? JSON.parse(raw) : [];
+    if (Array.isArray(rows) && rows.length <= 500) for (const row of rows) {
+      if (row && typeof row.id === "string" && typeof row.imageUrl === "string") cached.set(row.id, row.imageUrl);
+    }
+  } catch { /* A missing/corrupt cache must not block the catalog. */ }
+  const result = items.map(item => ({ ...item, imageUrl: reusableSignedImageUrl(cached.get(item.id), item.imageUrl, now) }));
+  try {
+    storage?.setItem(IMAGE_CACHE_KEY, JSON.stringify(result.filter(item => {
+      try { return new URL(item.imageUrl ?? "").pathname.startsWith("/storage/v1/object/sign/"); }
+      catch { return false; }
+    }).map(({ id, imageUrl }) => ({ id, imageUrl }))));
+  } catch { /* Browsers without session storage simply download the new URL. */ }
+  return result;
+}
