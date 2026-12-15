@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiFetch } from "@/lib/api";
 import { isPrivatePreview } from "@/lib/assets";
 import { COLLECTION_CATEGORIES, collectionCategory, type CollectionCategory } from "@/lib/categories";
-import { categoryKey, resizeCanvas, rotateImage, scaleImage, updateItemImage, updateItemLabel, type CanvasLayout, type CompositionDocument, type CompositionEnvelope, type CompositionSelection } from "@/lib/free-composition";
+import { categoryKey, resizeCanvas, rotateImage, scaleImage, updateItemButton, updateItemImage, updateItemLabel, type CanvasLayout, type CompositionDocument, type CompositionEnvelope, type CompositionSelection } from "@/lib/free-composition";
 import { CompositionCanvas, reconcileCanvasLayout } from "./composition-canvas";
 import type { WishItem } from "./wishlist-app";
 import "./composition-editor.css";
@@ -22,7 +22,7 @@ export function CompositionEditor() {
   const [revision, setRevision] = useState<string | null>(null);
   const [category, setCategory] = useState<CollectionCategory>("Бьюти");
   const [mode, setMode] = useState<Mode>("desktop");
-  const [selection, setSelection] = useState<CompositionSelection | null>(null);
+  const [selections, setSelections] = useState<CompositionSelection[]>([]);
   const [snapshots, setSnapshots] = useState<Record<string, CanvasLayout>>({});
   const [resolvedLayouts, setResolvedLayouts] = useState<Record<string, { signature: string; layout: CanvasLayout }>>({});
   const [undo, setUndo] = useState<CompositionDocument[]>([]);
@@ -46,6 +46,7 @@ export function CompositionEditor() {
   const baseSignature = JSON.stringify(baseLayout);
   const resolvedLayout = resolvedLayouts[snapshotKey];
   const layout = resolvedLayout?.signature === baseSignature ? resolvedLayout.layout : baseLayout;
+  const selection = selections.length === 1 ? selections[0] : null;
   const selectedItem = categoryItems.find(item => item.id === selection?.itemId);
   const selectedPlacement = selection && layout?.items[selection.itemId];
   const selectedPart = selectedPlacement && selection ? selectedPlacement[selection.part] : null;
@@ -68,7 +69,7 @@ export function CompositionEditor() {
       if (controller.signal.aborted) return;
       setItems(catalog.items.filter(item => !item.lifecycle || item.lifecycle === "active"));
       setDraft(copy(envelope.composition)); setSaved(copy(envelope.composition)); setRevision(envelope.revision);
-      setSnapshots({}); setResolvedLayouts({}); setUndo([]); setRedo([]); setSelection(null); setConflict(false); setCanvasEpoch(value => value + 1);
+      setSnapshots({}); setResolvedLayouts({}); setUndo([]); setRedo([]); setSelections([]); setConflict(false); setCanvasEpoch(value => value + 1);
       gestureBefore.current = null;
     } catch (caught) { if (!controller.signal.aborted) setError(caught instanceof Error ? caught.message : "Не удалось загрузить редактор."); }
     finally { if (!controller.signal.aborted) setLoading(false); }
@@ -166,27 +167,27 @@ export function CompositionEditor() {
       if (!Object.keys(next.sections[key]!).length) delete next.sections[key];
     }
     putDocument(next); setSnapshots(previous => { const result = { ...previous }; delete result[snapshotKey]; return result; });
-    setSelection(null); setCanvasEpoch(value => value + 1); setNotice("Исходная компоновка восстановлена в черновике.");
+    setSelections([]); setCanvasEpoch(value => value + 1); setNotice("Исходная компоновка восстановлена в черновике.");
   }
   function changePosition(axis: "x" | "y", percent: number) {
     if (!layout || !selection || !selectedPart) return;
     const value = percent / 100 * (axis === "x" ? layout.width : layout.height);
-    changeLayout(selection.part === "image" ? updateItemImage(layout, selection.itemId, { [axis]: value }) : updateItemLabel(layout, selection.itemId, { [axis]: value }));
+    changeLayout(selection.part === "image" ? updateItemImage(layout, selection.itemId, { [axis]: value }) : selection.part === "button" ? updateItemButton(layout, selection.itemId, { [axis]: value }) : updateItemLabel(layout, selection.itemId, { [axis]: value }));
   }
   function changeLayer(direction: number) {
     if (!layout || !selection || !selectedPart) return;
     const z = Math.max(0, Math.min(1000, selectedPart.z + direction));
-    changeLayout(selection.part === "image" ? updateItemImage(layout, selection.itemId, { z }) : updateItemLabel(layout, selection.itemId, { z }));
+    changeLayout(selection.part === "image" ? updateItemImage(layout, selection.itemId, { z }) : selection.part === "button" ? updateItemButton(layout, selection.itemId, { z }) : updateItemLabel(layout, selection.itemId, { z }));
   }
 
   return <main className="composition-editor" aria-busy={loading || saving}>
     <header className="composition-editor__header">
-      <div><p className="eyebrow">Collection Studio</p><h1>Ваша компоновка</h1><p>Двигайте изображение и блок подписи отдельно. Размер и поворот — за ручки рамки или в настройках.</p></div>
+      <div><p className="eyebrow">Collection Studio</p><h1>Ваша компоновка</h1><p>Изображение, текст и кнопку можно двигать отдельно. Удерживайте Ctrl и выбирайте несколько объектов, чтобы двигать их вместе. Размер и поворот изображения — за ручки рамки или в настройках.</p></div>
       <button type="button" onClick={close} disabled={saving}>К управлению</button>
     </header>
     <div className="composition-editor__toolbar">
-      <div className="composition-editor__tabs" role="group" aria-label="Раздел компоновки">{COLLECTION_CATEGORIES.map(value => <button key={value} type="button" aria-pressed={category === value} disabled={saving} onClick={() => { setCategory(value); setSelection(null); }}>{value}</button>)}</div>
-      <div className="composition-editor__tabs" role="group" aria-label="Версия компоновки"><button type="button" aria-pressed={mode === "desktop"} disabled={saving} onClick={() => { setMode("desktop"); setSelection(null); }}>Компьютер</button><button type="button" aria-pressed={mode === "mobile"} disabled={saving} onClick={() => { setMode("mobile"); setSelection(null); }}>Телефон</button></div>
+      <div className="composition-editor__tabs" role="group" aria-label="Раздел компоновки">{COLLECTION_CATEGORIES.map(value => <button key={value} type="button" aria-pressed={category === value} disabled={saving} onClick={() => { setCategory(value); setSelections([]); }}>{value}</button>)}</div>
+      <div className="composition-editor__tabs" role="group" aria-label="Версия компоновки"><button type="button" aria-pressed={mode === "desktop"} disabled={saving} onClick={() => { setMode("desktop"); setSelections([]); }}>Компьютер</button><button type="button" aria-pressed={mode === "mobile"} disabled={saving} onClick={() => { setMode("mobile"); setSelections([]); }}>Телефон</button></div>
       <div className="composition-editor__actions"><button type="button" disabled={!undo.length || saving} onClick={undoChange}>Отменить</button><button type="button" disabled={!redo.length || saving} onClick={redoChange}>Повторить</button><button type="button" className="composition-editor__save" disabled={!dirty || saving || loading || conflict} onClick={() => void save()}>{saving ? "Сохраняю…" : "Сохранить на сайте"}</button></div>
       <span className="composition-editor__save-status" role="status">{dirty ? "Есть несохранённые изменения" : "Все изменения сохранены"}</span>
     </div>
@@ -195,8 +196,9 @@ export function CompositionEditor() {
     {loading ? <p className="composition-editor__loading">Загружаю изображения и компоновку…</p> : <>
       <fieldset className="composition-editor__inspector" disabled={saving}>
         <legend>Выбранный элемент</legend>
-        <label className="composition-editor__item-picker">Желание<select value={selection?.itemId ?? ""} onChange={event => setSelection(event.target.value ? { itemId: event.target.value, part: selection?.part ?? "image" } : null)}><option value="">Нажмите на изображение или подпись</option>{categoryItems.map(item => <option value={item.id} key={item.id}>{item.title}</option>)}</select></label>
-        <div className="composition-editor__tabs" role="group" aria-label="Часть желания"><button type="button" disabled={!selectedItem} aria-pressed={selection?.part === "image"} onClick={() => selectedItem && setSelection({ itemId: selectedItem.id, part: "image" })}>Изображение</button><button type="button" disabled={!selectedItem} aria-pressed={selection?.part === "label"} onClick={() => selectedItem && setSelection({ itemId: selectedItem.id, part: "label" })}>Подпись и кнопка</button></div>
+        {selections.length > 1 && <p role="status">Выбрано элементов: {selections.length}. Перетаскивайте любой из них или используйте стрелки, чтобы двигать всё выделение.</p>}
+        <label className="composition-editor__item-picker">Желание<select value={selection?.itemId ?? ""} onChange={event => setSelections(event.target.value ? [{ itemId: event.target.value, part: "image" }] : [])}><option value="">Нажмите на изображение, текст или кнопку</option>{categoryItems.map(item => <option value={item.id} key={item.id}>{item.title}</option>)}</select></label>
+        <div className="composition-editor__tabs" role="group" aria-label="Часть желания"><button type="button" disabled={!selectedItem} aria-pressed={selection?.part === "image"} onClick={() => selectedItem && setSelections([{ itemId: selectedItem.id, part: "image" }])}>Изображение</button><button type="button" disabled={!selectedItem} aria-pressed={selection?.part === "label"} onClick={() => selectedItem && setSelections([{ itemId: selectedItem.id, part: "label" }])}>Текст</button><button type="button" disabled={!selectedItem || !selectedPlacement?.button} aria-pressed={selection?.part === "button"} onClick={() => selectedItem && setSelections([{ itemId: selectedItem.id, part: "button" }])}>Кнопка</button></div>
         {selectedPart && layout && selection && <div className="composition-editor__values">
           <NumberControl label="Положение X, %" value={selectedPart.x / layout.width * 100} min={0} max={100} onChange={value => changePosition("x", value)} />
           <NumberControl label="Положение Y, %" value={selectedPart.y / layout.height * 100} min={0} max={100} onChange={value => changePosition("y", value)} />
@@ -204,12 +206,12 @@ export function CompositionEditor() {
           <div className="composition-editor__layer"><span>Наложение</span><button type="button" onClick={() => changeLayer(-1)} disabled={selectedPart.z <= 0}>Назад</button><button type="button" onClick={() => changeLayer(1)} disabled={selectedPart.z >= 1000}>Вперёд</button></div>
         </div>}
       </fieldset>
-      <div className="composition-editor__section-tools">{layout && <NumberControl label="Высота раздела" value={layout.height} min={100} max={40000} step={20} disabled={saving} onChange={value => changeLayout(resizeCanvas(layout, layout.width, value))} />}<button type="button" onClick={reset} disabled={saving || !draft.sections[key]?.[mode]}>Вернуть исходную компоновку</button><p>Элементы остаются в границах раздела. Наложения разрешены. Стрелки на клавиатуре двигают выбранный элемент; Shift — крупнее.</p></div>
+      <div className="composition-editor__section-tools">{layout && <NumberControl label="Высота раздела" value={layout.height} min={100} max={40000} step={20} disabled={saving} onChange={value => changeLayout(resizeCanvas(layout, layout.width, value))} />}<button type="button" onClick={reset} disabled={saving || !draft.sections[key]?.[mode]}>Вернуть исходную компоновку</button><p>Элементы остаются в границах раздела. Ctrl или ⌘ добавляет объект к выделению; стрелки двигают выбранные объекты, Shift увеличивает шаг. Esc снимает выделение.</p></div>
       <div className={"composition-editor__workspace" + (saving ? " is-saving" : "")}>
         <div className={"composition-editor__device composition-editor__device--" + mode}>
           <div className="wishlist-shell collection-v2 collection-v3 collection-v4 composition-editor__surface">
             <header className="collection-section__header"><h2>{category}</h2><span aria-hidden="true" /></header>
-            {categoryItems.length ? <CompositionCanvas key={snapshotKey + ":" + canvasEpoch} items={categoryItems} category={category} layout={layout} editor selection={selection ?? undefined} onSelect={setSelection} onReady={next => setSnapshots(previous => previous[snapshotKey] ? previous : { ...previous, [snapshotKey]: next })} onResolvedLayout={next => setResolvedLayouts(previous => same(previous[snapshotKey], { signature: baseSignature, layout: next }) ? previous : { ...previous, [snapshotKey]: { signature: baseSignature, layout: next } })} onChange={changeLayout} onCommit={commitGesture} onGestureStart={startGesture} onGestureEnd={endGesture} ownerPrivacy onReserve={noop} onChanged={asyncNoop} onNotice={noop} /> : <p className="composition-editor__empty">В этом разделе пока нет желаний.</p>}
+            {categoryItems.length ? <CompositionCanvas key={snapshotKey + ":" + canvasEpoch} items={categoryItems} category={category} layout={layout} editor selections={selections} onSelect={setSelections} onReady={next => setSnapshots(previous => previous[snapshotKey] ? previous : { ...previous, [snapshotKey]: next })} onResolvedLayout={next => setResolvedLayouts(previous => same(previous[snapshotKey], { signature: baseSignature, layout: next }) ? previous : { ...previous, [snapshotKey]: { signature: baseSignature, layout: next } })} onChange={changeLayout} onCommit={commitGesture} onGestureStart={startGesture} onGestureEnd={endGesture} ownerPrivacy onReserve={noop} onChanged={asyncNoop} onNotice={noop} /> : <p className="composition-editor__empty">В этом разделе пока нет желаний.</p>}
           </div>
         </div>
       </div>

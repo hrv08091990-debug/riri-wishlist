@@ -91,6 +91,18 @@
   overflow: visible;
   transition: none;
 }
+.collection-v4 .composition-canvas--manual .editorial-scene.composition-canvas__plane .wish-card--split .collage-label {
+  display: contents;
+}
+.collection-v4 .composition-canvas--manual .editorial-scene.composition-canvas__plane .wish-card--split .collage-label::before {
+  display: none;
+}
+.collection-v4 .composition-canvas--manual .editorial-scene.composition-canvas__plane .wish-card--split .wish-card__caption,
+.collection-v4 .composition-canvas--manual .editorial-scene.composition-canvas__plane .wish-card--split .wish-card__actions {
+  margin: 0;
+  max-width: none;
+  box-sizing: border-box;
+}
 .collection-v4 .composition-canvas--manual .editorial-scene.composition-canvas__plane .wish-card[data-hero="true"] .wish-card__caption h3 {
   font-family: var(--display);
   font-size: clamp(1.05rem, 1.75cqw, 1.4rem);

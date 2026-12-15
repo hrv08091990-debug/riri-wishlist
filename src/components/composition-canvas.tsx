@@ -3,7 +3,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
 import { createEditorialScenes } from "@/lib/composition";
 import { imageLayoutIdentity } from "@/lib/image-identity";
-import { categoryKey, clampImage, clampLabel, cloneLayout, moveSelection, resolveLabelHeights, rotateImage, scaleImage, type CanvasLayout, type CompositionDocument, type CompositionSelection } from "@/lib/free-composition";
+import { categoryKey, clampImage, clampLabel, cloneLayout, moveSelections, resolveLabelHeights, rotateImage, scaleImage, type CanvasLayout, type CompositionDocument, type CompositionSelection, type LabelPlacement } from "@/lib/free-composition";
 import type { WishItem } from "@/lib/wish-item";
 import { EditorialCluster } from "./editorial-cluster";
 import { WishCard } from "./wish-card";
@@ -15,13 +15,13 @@ export type CompositionCanvasProps = {
   layout: CanvasLayout | null;
   editor?: boolean;
   onReady?: (layout: CanvasLayout) => void;
-  onSelect?: (selection: CompositionSelection) => void;
+  onSelect?: (selections: CompositionSelection[]) => void;
   onChange?: (layout: CanvasLayout) => void;
   onCommit?: (layout: CanvasLayout) => void;
   onGestureStart?: () => void;
   onGestureEnd?: (cancelled?: boolean) => void;
   onResolvedLayout?: (layout: CanvasLayout) => void;
-  selection?: CompositionSelection | null;
+  selections?: readonly CompositionSelection[];
   ownerPrivacy: boolean;
   onReserve: (item: WishItem) => void;
   onChanged: () => Promise<void>;
@@ -29,6 +29,23 @@ export type CompositionCanvasProps = {
 };
 
 const finite = (value: number, fallback: number) => Number.isFinite(value) ? value : fallback;
+const sameSelections = (left: readonly CompositionSelection[], right: readonly CompositionSelection[]) => left.length === right.length && left.every((part, index) => part.itemId === right[index].itemId && part.part === right[index].part);
+const containsSelection = (selections: readonly CompositionSelection[], candidate: CompositionSelection) => selections.some(part => part.itemId === candidate.itemId && part.part === candidate.part);
+const sameLegacyParts = (left: Record<string, { label: LabelPlacement; button: LabelPlacement }>, right: Record<string, { label: LabelPlacement; button: LabelPlacement }>) => {
+  const ids = Object.keys(left);
+  return ids.length === Object.keys(right).length && ids.every(id => right[id] && (["label", "button"] as const).every(part => (["x", "y", "width", "height", "z"] as const).every(field => Math.abs(left[id][part][field] - right[id][part][field]) < .25)));
+};
+
+/** A changed booking control can grow while the title and artwork stay at their saved coordinates. */
+function resolveButtonHeights(layout: CanvasLayout, heights: Record<string, number>): CanvasLayout {
+  const updates = Object.entries(heights).filter(([id, height]) => layout.items[id]?.button && Number.isFinite(height) && height > layout.items[id].button!.height + .5);
+  if (!updates.length) return layout;
+  const next = cloneLayout(layout);
+  for (const [id, height] of updates) next.items[id].button!.height = Math.ceil(height);
+  next.height = Math.min(40000, Math.max(next.height, ...Object.values(next.items).map(item => item.button ? item.button.y + item.button.height : 0)));
+  for (const [id] of updates) next.items[id].button = clampLabel(next.items[id].button!, next.width, next.height);
+  return next;
+}
 
 /** Read the completed automatic design, including the actual alpha-trimmed object. */
 export function snapshotAutomaticComposition(element: HTMLElement): CanvasLayout | null {
@@ -45,26 +62,30 @@ export function snapshotAutomaticComposition(element: HTMLElement): CanvasLayout
     const id = card.dataset.itemId;
     const visual = card.querySelector<HTMLElement>('[data-composition-part="image"]');
     const label = card.querySelector<HTMLElement>('[data-composition-part="label"]');
-    if (!id || !visual || !label) return null;
+    const button = card.querySelector<HTMLElement>('[data-composition-part="button"]');
+    if (!id || !visual || !label || !button) return null;
     const object = visual.querySelector<HTMLElement>(".wish-card__cutout, .wish-card__crop") ?? visual.querySelector<HTMLElement>(":scope > img, .wish-card__fallback") ?? visual;
     const objectRect = object.getBoundingClientRect();
     const labelRect = label.getBoundingClientRect();
+    const buttonRect = button.getBoundingClientRect();
     const objectStyle = getComputedStyle(object);
     const visualStyle = getComputedStyle(visual);
     const matrix = new DOMMatrixReadOnly(visualStyle.transform === "none" ? undefined : visualStyle.transform);
     const imageWidth = finite(Number.parseFloat(objectStyle.width), object.offsetWidth);
     const imageHeight = finite(Number.parseFloat(objectStyle.height), object.offsetHeight);
-    if (!imageWidth || !imageHeight || !labelRect.width || !labelRect.height) return null;
+    if (!imageWidth || !imageHeight || !labelRect.width || !labelRect.height || !buttonRect.width || !buttonRect.height) return null;
     entries[id] = {
       image: { x: (objectRect.left + objectRect.width / 2 - bounds.left) / displayScale, y: (objectRect.top + objectRect.height / 2 - bounds.top) / displayScale, width: imageWidth, height: imageHeight, rotation: Math.atan2(matrix.b, matrix.a) * 180 / Math.PI, z: Math.max(0, finite(Number.parseInt(visualStyle.zIndex), 2)) },
       label: { x: (labelRect.left - bounds.left) / displayScale, y: (labelRect.top - bounds.top) / displayScale, width: labelRect.width / displayScale, height: labelRect.height / displayScale, z: Math.max(0, finite(Number.parseInt(getComputedStyle(label).zIndex), 30)) },
+      button: { x: (buttonRect.left - bounds.left) / displayScale, y: (buttonRect.top - bounds.top) / displayScale, width: buttonRect.width / displayScale, height: buttonRect.height / displayScale, z: Math.max(0, finite(Number.parseInt(getComputedStyle(button).zIndex), 31)) },
     };
-    bottom = Math.max(bottom, (objectRect.bottom - bounds.top) / displayScale, (labelRect.bottom - bounds.top) / displayScale);
+    bottom = Math.max(bottom, (objectRect.bottom - bounds.top) / displayScale, (labelRect.bottom - bounds.top) / displayScale, (buttonRect.bottom - bounds.top) / displayScale);
   }
   const height = Math.min(40000, Math.max(100, Math.ceil(bottom + 2)));
   for (const entry of Object.values(entries)) {
     entry.image = clampImage(entry.image, width, height);
     entry.label = clampLabel(entry.label, width, height);
+    entry.button = clampLabel(entry.button!, width, height);
   }
   return { width, height, items: entries };
 }
@@ -99,6 +120,7 @@ type Gesture = {
   pointerId: number;
   kind: "move" | "resize" | "rotate";
   selection: CompositionSelection;
+  selections: CompositionSelection[];
   base: CanvasLayout;
   latest: CanvasLayout;
   start: { x: number; y: number };
@@ -108,7 +130,7 @@ type Gesture = {
 };
 
 export function CompositionCanvas(props: CompositionCanvasProps) {
-  const { items, category, editor = false, layout, selection, ownerPrivacy, onReserve, onChanged, onNotice } = props;
+  const { items, category, editor = false, layout, selections = [], ownerPrivacy, onReserve, onChanged, onNotice } = props;
   const hostRef = useRef<HTMLDivElement>(null);
   const planeRef = useRef<HTMLDivElement>(null);
   const flowRef = useRef<HTMLDivElement>(null);
@@ -116,10 +138,25 @@ export function CompositionCanvas(props: CompositionCanvasProps) {
   callbacks.current = props;
   const [availableWidth, setAvailableWidth] = useState(0);
   const [labelHeights, setLabelHeights] = useState<Record<string, number>>({});
+  const [buttonHeights, setButtonHeights] = useState<Record<string, number>>({});
+  const [legacyParts, setLegacyParts] = useState<Record<string, { label: LabelPlacement; button: LabelPlacement }>>({});
   const gesture = useRef<Gesture | null>(null);
+  const selectedRef = useRef<CompositionSelection[]>([]);
+  selectedRef.current = [...selections];
   const scenes = useMemo(() => createEditorialScenes(items, category), [items, category]);
   const completeLayout = useMemo(() => layout ? reconcileCanvasLayout(layout, items) : null, [layout, items]);
-  const renderLayout = useMemo(() => completeLayout ? resolveLabelHeights(completeLayout, labelHeights) : null, [completeLayout, labelHeights]);
+  const splitLayout = useMemo(() => {
+    if (!editor || !completeLayout) return completeLayout;
+    const missing = Object.entries(completeLayout.items).filter(([id, item]) => !item.button && legacyParts[id]);
+    if (!missing.length) return completeLayout;
+    const next = cloneLayout(completeLayout);
+    for (const [id] of missing) {
+      next.items[id].label = clampLabel(legacyParts[id].label, next.width, next.height);
+      next.items[id].button = clampLabel(legacyParts[id].button, next.width, next.height);
+    }
+    return next;
+  }, [completeLayout, editor, legacyParts]);
+  const renderLayout = useMemo(() => splitLayout ? resolveButtonHeights(resolveLabelHeights(splitLayout, labelHeights), buttonHeights) : null, [splitLayout, labelHeights, buttonHeights]);
   const scale = renderLayout && availableWidth > 0 ? availableWidth / renderLayout.width : 1;
   const snapshotKey = JSON.stringify(items.map(item => [item.id, item.title, imageLayoutIdentity(item.imageUrl), item.imageCrop, item.imageStyle, item.imagePosition, item.roundedPriceRub, item.priceRub, item.priceNote]));
 
@@ -140,20 +177,43 @@ export function CompositionCanvas(props: CompositionCanvasProps) {
     let frame = 0;
     const measure = () => {
       if (disposed || !element.clientWidth) return;
-      const ratio = element.getBoundingClientRect().width / element.clientWidth;
+      const plane = element.getBoundingClientRect();
+      const ratio = plane.width / element.clientWidth;
       if (!ratio) return;
       const heights: Record<string, number> = {};
+      const actionHeights: Record<string, number> = {};
+      const legacy: Record<string, { label: LabelPlacement; button: LabelPlacement }> = {};
       for (const label of element.querySelectorAll<HTMLElement>('[data-composition-part="label"]')) {
         const id = label.dataset.itemId;
         if (!id) continue;
-        const top = label.getBoundingClientRect().top;
+        const button = label.closest<HTMLElement>(".wish-card")?.querySelector<HTMLElement>('[data-composition-part="button"]');
+        const combined = !editor && !completeLayout.items[id]?.button;
+        const measured = combined ? label.closest<HTMLElement>(".collage-label") ?? label : label;
+        const top = measured.getBoundingClientRect().top;
         // Measure the content, not min-height, so a change can return to the saved size.
-        const bottom = Math.max(top, ...Array.from(label.children).map(child => child.getBoundingClientRect().bottom));
+        const bottom = Math.max(top, ...Array.from(measured.children).map(child => child.getBoundingClientRect().bottom));
         heights[id] = Math.max(16, (bottom - top) / ratio);
-        sizes.observe(label);
-        Array.from(label.children).forEach(child => sizes.observe(child));
+        sizes.observe(measured);
+        Array.from(measured.children).forEach(child => sizes.observe(child));
+        if (!button) continue;
+        const buttonRect = button.getBoundingClientRect();
+        const buttonBottom = Math.max(buttonRect.top, ...Array.from(button.children).map(child => child.getBoundingClientRect().bottom));
+        actionHeights[id] = Math.max(16, (buttonBottom - buttonRect.top) / ratio);
+        sizes.observe(button);
+        Array.from(button.children).forEach(child => sizes.observe(child));
+        if (editor && !completeLayout.items[id]?.button) {
+          const labelRect = label.getBoundingClientRect();
+          const saved = completeLayout.items[id]?.label;
+          if (!saved || !labelRect.width || !labelRect.height || !buttonRect.width || !buttonRect.height) continue;
+          legacy[id] = {
+            label: { x: (labelRect.left - plane.left) / ratio, y: (labelRect.top - plane.top) / ratio, width: labelRect.width / ratio, height: labelRect.height / ratio, z: saved.z },
+            button: { x: (buttonRect.left - plane.left) / ratio, y: (buttonRect.top - plane.top) / ratio, width: buttonRect.width / ratio, height: buttonRect.height / ratio, z: Math.min(1000, saved.z + 1) },
+          };
+        }
       }
       setLabelHeights(previous => Object.keys(previous).length === Object.keys(heights).length && Object.keys(heights).every(id => Math.abs((previous[id] ?? 0) - heights[id]) < .5) ? previous : heights);
+      setButtonHeights(previous => Object.keys(previous).length === Object.keys(actionHeights).length && Object.keys(actionHeights).every(id => Math.abs((previous[id] ?? 0) - actionHeights[id]) < .5) ? previous : actionHeights);
+      setLegacyParts(previous => sameLegacyParts(previous, legacy) ? previous : legacy);
     };
     const schedule = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(measure); };
     const sizes = new ResizeObserver(schedule);
@@ -213,24 +273,45 @@ export function CompositionCanvas(props: CompositionCanvasProps) {
     const part = target.closest<HTMLElement>("[data-composition-part]");
     const itemId = part?.dataset.itemId;
     const kind = part?.dataset.compositionPart;
-    return itemId && (kind === "image" || kind === "label") ? { itemId, part: kind } : null;
+    return itemId && (kind === "image" || kind === "label" || kind === "button") ? { itemId, part: kind } : null;
+  }
+
+  function select(next: CompositionSelection[]) {
+    if (sameSelections(selectedRef.current, next)) return;
+    selectedRef.current = next;
+    callbacks.current.onSelect?.(next);
   }
 
   function startGesture(event: PointerEvent<HTMLDivElement>) {
     if (!editor || !renderLayout || event.button !== 0 || gesture.current) return;
     const target = event.target as Element;
     const handle = target.closest<HTMLElement>("[data-composition-handle]");
-    const nextSelection = handle ? selection ?? null : selectionFrom(target);
-    if (!nextSelection || !renderLayout.items[nextSelection.itemId]) return;
+    const nextSelection = handle ? selectedRef.current.length === 1 ? selectedRef.current[0] : null : selectionFrom(target);
+    if (!nextSelection || !renderLayout.items[nextSelection.itemId] || !renderLayout.items[nextSelection.itemId][nextSelection.part]) {
+      if (!handle && !nextSelection && !event.ctrlKey && !event.metaKey) select([]);
+      return;
+    }
     event.preventDefault(); event.stopPropagation();
-    (handle ?? target.closest<HTMLElement>("[data-composition-part]"))?.focus({ preventScroll: true });
+    if (!handle && (event.ctrlKey || event.metaKey)) {
+      const next = containsSelection(selectedRef.current, nextSelection)
+        ? selectedRef.current.filter(part => part.itemId !== nextSelection.itemId || part.part !== nextSelection.part)
+        : [...selectedRef.current, nextSelection];
+      select(next);
+      const last = next.at(-1);
+      if (last) Array.from(planeRef.current?.querySelectorAll<HTMLElement>("[data-composition-part]") ?? [])
+        .find(part => part.dataset.itemId === last.itemId && part.dataset.compositionPart === last.part)
+        ?.focus({ preventScroll: true });
+      return;
+    }
+    const moving = handle || containsSelection(selectedRef.current, nextSelection) ? [...selectedRef.current] : [nextSelection];
+    select(moving);
     const point = logicalPoint(event);
     const image = renderLayout.items[nextSelection.itemId].image;
     const kind = handle?.dataset.compositionHandle === "resize" ? "resize" : handle?.dataset.compositionHandle === "rotate" ? "rotate" : "move";
-    callbacks.current.onSelect?.(nextSelection);
     callbacks.current.onGestureStart?.();
     const base = cloneLayout(renderLayout);
-    gesture.current = { pointerId: event.pointerId, kind, selection: nextSelection, base, latest: base, start: point, startAngle: Math.atan2(point.y - image.y, point.x - image.x), startDistance: Math.max(1, Math.hypot(point.x - image.x, point.y - image.y)), changed: false };
+    gesture.current = { pointerId: event.pointerId, kind, selection: nextSelection, selections: moving, base, latest: base, start: point, startAngle: Math.atan2(point.y - image.y, point.x - image.x), startDistance: Math.max(1, Math.hypot(point.x - image.x, point.y - image.y)), changed: false };
+    (handle ?? target.closest<HTMLElement>("[data-composition-part]"))?.focus({ preventScroll: true });
     event.currentTarget.setPointerCapture(event.pointerId);
   }
 
@@ -247,7 +328,7 @@ export function CompositionCanvas(props: CompositionCanvasProps) {
     } else if (active.kind === "resize") {
       next = scaleImage(active.base, active.selection.itemId, Math.max(.02, Math.hypot(point.x - image.x, point.y - image.y) / active.startDistance));
     } else {
-      next = moveSelection(active.base, active.selection, point.x - active.start.x, point.y - active.start.y);
+      next = moveSelections(active.base, active.selections, point.x - active.start.x, point.y - active.start.y);
     }
     if (JSON.stringify(next) === JSON.stringify(active.latest)) return;
     active.latest = next;
@@ -261,7 +342,7 @@ export function CompositionCanvas(props: CompositionCanvasProps) {
     gesture.current = null;
     if (cancelled) { if (active.changed) callbacks.current.onChange?.(active.base); }
     else if (active.changed) {
-      const measured = resolveLabelHeights(active.latest, labelHeights);
+      const measured = resolveButtonHeights(resolveLabelHeights(active.latest, labelHeights), buttonHeights);
       if (measured !== active.latest) callbacks.current.onChange?.(measured);
       callbacks.current.onCommit?.(measured);
     }
@@ -278,23 +359,37 @@ export function CompositionCanvas(props: CompositionCanvasProps) {
 
   function keyboard(event: KeyboardEvent<HTMLDivElement>) {
     if (!editor || !renderLayout) return;
-    if (event.key === "Escape" && gesture.current) { event.preventDefault(); finishGesture(true); return; }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      if (gesture.current) finishGesture(true);
+      else select([]);
+      return;
+    }
     const target = event.target as Element;
     const handle = target.closest<HTMLElement>("[data-composition-handle]");
-    const current = handle ? selection ?? null : selectionFrom(target);
-    if (!current || !renderLayout.items[current.itemId]) return;
-    if (event.key === "Enter" || event.key === " ") { event.preventDefault(); callbacks.current.onSelect?.(current); return; }
+    const current = handle ? selectedRef.current.length === 1 ? selectedRef.current[0] : null : selectionFrom(target);
+    if (!current || !renderLayout.items[current.itemId]?.[current.part]) return;
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault(); event.stopPropagation();
+      if ((event.ctrlKey || event.metaKey) && !handle) select(containsSelection(selectedRef.current, current)
+        ? selectedRef.current.filter(part => part.itemId !== current.itemId || part.part !== current.part)
+        : [...selectedRef.current, current]);
+      else select([current]);
+      return;
+    }
     const directions: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
     if (!directions[event.key]) return;
+    if (!selectedRef.current.length) return;
     event.preventDefault(); event.stopPropagation();
     const [dx, dy] = directions[event.key];
     const amount = event.shiftKey ? 10 : 1;
     const image = renderLayout.items[current.itemId].image;
     const kind = handle?.dataset.compositionHandle;
+    const moving = [...selectedRef.current];
     const next = kind === "rotate" ? rotateImage(renderLayout, current.itemId, image.rotation + (dx || -dy) * (event.shiftKey ? 15 : 1))
       : kind === "resize" ? scaleImage(renderLayout, current.itemId, 1 + (dx || -dy) * (event.shiftKey ? .1 : .02))
-      : moveSelection(renderLayout, current, dx * amount, dy * amount);
-    callbacks.current.onSelect?.(current);
+      : moveSelections(renderLayout, moving, dx * amount, dy * amount);
+    select(moving);
     if (JSON.stringify(next) === JSON.stringify(renderLayout)) return;
     callbacks.current.onGestureStart?.();
     callbacks.current.onChange?.(next);
@@ -302,22 +397,23 @@ export function CompositionCanvas(props: CompositionCanvasProps) {
     callbacks.current.onGestureEnd?.(false);
   }
 
-  const selectedPlacement = selection && renderLayout?.items[selection.itemId];
-  const selectedBox = selectedPlacement && selection ? selectedPlacement[selection.part] : null;
-  const overlayStyle: CSSProperties | undefined = selectedBox && selection ? {
-    left: selectedBox.x, top: selectedBox.y, width: selectedBox.width, height: selectedBox.height,
-    transform: selection.part === "image" ? `translate(-50%, -50%) rotate(${selectedPlacement!.image.rotation}deg)` : undefined,
-  } : undefined;
-
   return <div ref={hostRef} className={"composition-canvas" + (renderLayout ? " composition-canvas--manual" : " composition-canvas--automatic") + (editor ? " composition-canvas--editor" : "")} data-testid="composition-canvas" data-mode={renderLayout ? "manual" : "automatic"} style={renderLayout ? { height: renderLayout.height * scale } : undefined}
     onPointerDownCapture={startGesture} onPointerMove={moveGesture} onPointerUp={event => { if (gesture.current?.pointerId === event.pointerId) finishGesture(); }} onPointerCancel={event => { if (gesture.current?.pointerId === event.pointerId) finishGesture(true); }} onLostPointerCapture={event => { if (gesture.current?.pointerId === event.pointerId) finishGesture(true); }} onKeyDownCapture={keyboard}
-    onClickCapture={editor ? event => { event.preventDefault(); event.stopPropagation(); } : undefined}
-    onFocusCapture={editor ? event => { const next = selectionFrom(event.target); if (next) callbacks.current.onSelect?.(next); } : undefined}>
+    onClickCapture={editor ? event => { event.preventDefault(); event.stopPropagation(); } : undefined}>
     {renderLayout ? <div ref={planeRef} className="editorial-scene editorial-scene--v5 composition-canvas__plane" data-ready="true" style={{ width: renderLayout.width, height: renderLayout.height, transform: `scale(${scale})`, "--composition-logical-width": `${renderLayout.width}px` } as CSSProperties}>
       {scenes.flatMap(scene => scene.items.map((item, slot) => <WishCard key={item.id} item={item} index={items.indexOf(item)} slot={slot} editor={editor} placement={renderLayout.items[item.id]} hero={scene.layout === "hero"} ownerPrivacy={ownerPrivacy} onReserve={() => onReserve(item)} onChanged={onChanged} onNotice={onNotice} />))}
-      {editor && selectedBox && selection && <div className="composition-canvas__selection" style={overlayStyle} data-testid="composition-selection" aria-hidden="false">
-        {selection.part === "image" && <><button type="button" className="composition-canvas__handle composition-canvas__handle--resize" data-composition-handle="resize" data-testid={"composition-resize-" + selection.itemId} aria-label="Изменить размер изображения" title="Размер: потяните или используйте стрелки" /><button type="button" className="composition-canvas__handle composition-canvas__handle--rotate" data-composition-handle="rotate" data-testid={"composition-rotate-" + selection.itemId} aria-label="Повернуть изображение" title="Поворот: потяните или используйте стрелки; Shift — шаг 15°">↻</button></>}
-      </div>}
+      {editor && selections.map(part => {
+        const placement = renderLayout.items[part.itemId];
+        const box = placement?.[part.part];
+        if (!placement || !box) return null;
+        const style: CSSProperties = {
+          left: box.x, top: box.y, width: box.width, height: box.height,
+          transform: part.part === "image" ? `translate(-50%, -50%) rotate(${placement.image.rotation}deg)` : undefined,
+        };
+        return <div key={part.itemId + ":" + part.part} className="composition-canvas__selection" style={style} data-testid="composition-selection" data-item-id={part.itemId} data-selection-part={part.part} aria-hidden="false">
+          {selections.length === 1 && part.part === "image" && <><button type="button" className="composition-canvas__handle composition-canvas__handle--resize" data-composition-handle="resize" data-testid={"composition-resize-" + part.itemId} aria-label="Изменить размер изображения" title="Размер: потяните или используйте стрелки" /><button type="button" className="composition-canvas__handle composition-canvas__handle--rotate" data-composition-handle="rotate" data-testid={"composition-rotate-" + part.itemId} aria-label="Повернуть изображение" title="Поворот: потяните или используйте стрелки; Shift — шаг 15°">↻</button></>}
+        </div>;
+      })}
     </div> : <div ref={flowRef} className="editorial-flow">
       {scenes.map(scene => <EditorialCluster key={scene.key} scene={scene}>{scene.items.map((item, slot) => <WishCard key={item.id} item={item} index={items.indexOf(item)} slot={slot} editor={editor} ownerPrivacy={ownerPrivacy} onReserve={() => onReserve(item)} onChanged={onChanged} onNotice={onNotice} />)}</EditorialCluster>)}
     </div>}

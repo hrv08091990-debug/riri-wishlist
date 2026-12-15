@@ -4,9 +4,10 @@ export type CompositionViewport = "desktop" | "mobile";
 export type ImagePlacement = { x: number; y: number; width: number; height: number; rotation: number; z: number };
 /** Labels use top-left coordinates and remain upright. */
 export type LabelPlacement = { x: number; y: number; width: number; height: number; z: number };
-export type CanvasItemLayout = { image: ImagePlacement; label: LabelPlacement };
+/** A missing button preserves the original combined title-and-actions placement. */
+export type CanvasItemLayout = { image: ImagePlacement; label: LabelPlacement; button?: LabelPlacement };
 export type CanvasLayout = { width: number; height: number; items: Record<string, CanvasItemLayout> };
-export type CompositionSelection = { itemId: string; part: "image" | "label" };
+export type CompositionSelection = { itemId: string; part: "image" | "label" | "button" };
 export type CompositionDocument = { version: 1; sections: Partial<Record<CompositionSection, { desktop?: CanvasLayout; mobile?: CanvasLayout }>> };
 export type CompositionEnvelope = { revision: string | null; composition: CompositionDocument };
 export type ImageBounds = { x: number; y: number; width: number; height: number; left: number; top: number; right: number; bottom: number };
@@ -32,7 +33,7 @@ export function categoryKey(category: string): CompositionSection {
 }
 
 export function cloneLayout(layout: CanvasLayout): CanvasLayout {
-  return { width: layout.width, height: layout.height, items: Object.fromEntries(Object.entries(layout.items).map(([id, item]) => [id, { image: { ...item.image }, label: { ...item.label } }])) };
+  return { width: layout.width, height: layout.height, items: Object.fromEntries(Object.entries(layout.items).map(([id, item]) => [id, { image: { ...item.image }, label: { ...item.label }, ...(item.button ? { button: { ...item.button } } : {}) }])) };
 }
 
 function finite(value: unknown): number {
@@ -123,12 +124,48 @@ export function updateItemLabel(layout: CanvasLayout, id: string, patch: Partial
   return next;
 }
 
+export function updateItemButton(layout: CanvasLayout, id: string, patch: Partial<LabelPlacement>): CanvasLayout {
+  const next = cloneLayout(layout);
+  const button = next.items[id]?.button;
+  if (!button) return next;
+  try { next.items[id].button = clampLabel({ ...button, ...patch }, next.width, next.height); }
+  catch { /* Keep the last valid placement while the user edits a numeric field. */ }
+  return next;
+}
+
 export function moveSelection(layout: CanvasLayout, selection: CompositionSelection | null, dx: number, dy: number): CanvasLayout {
-  if (!selection || !Object.hasOwn(layout.items, selection.itemId) || !Number.isFinite(dx) || !Number.isFinite(dy)) return cloneLayout(layout);
-  const item = layout.items[selection.itemId];
-  return selection.part === "image"
-    ? updateItemImage(layout, selection.itemId, { x: item.image.x + dx, y: item.image.y + dy })
-    : updateItemLabel(layout, selection.itemId, { x: item.label.x + dx, y: item.label.y + dy });
+  return moveSelections(layout, selection ? [selection] : [], dx, dy);
+}
+
+/** Move every selected object by the same bounded delta, preserving their spacing. */
+export function moveSelections(layout: CanvasLayout, selections: readonly CompositionSelection[], dx: number, dy: number): CanvasLayout {
+  const next = cloneLayout(layout);
+  if (!Number.isFinite(dx) || !Number.isFinite(dy)) return next;
+  const unique = new Map<string, CompositionSelection>();
+  for (const selection of selections) {
+    const placement = layout.items[selection.itemId]?.[selection.part];
+    if (placement) unique.set(`${selection.itemId}:${selection.part}`, selection);
+  }
+  if (!unique.size) return next;
+  let minimumX = -Infinity, maximumX = Infinity, minimumY = -Infinity, maximumY = Infinity;
+  for (const selection of unique.values()) {
+    const placement = layout.items[selection.itemId][selection.part]!;
+    const bounds = selection.part === "image" ? imageBounds(placement as ImagePlacement)
+      : { left: placement.x, top: placement.y, right: placement.x + placement.width, bottom: placement.y + placement.height };
+    minimumX = Math.max(minimumX, -bounds.left);
+    maximumX = Math.min(maximumX, layout.width - bounds.right);
+    minimumY = Math.max(minimumY, -bounds.top);
+    maximumY = Math.min(maximumY, layout.height - bounds.bottom);
+  }
+  const boundedX = clamp(dx, minimumX, maximumX), boundedY = clamp(dy, minimumY, maximumY);
+  for (const selection of unique.values()) {
+    const item = next.items[selection.itemId];
+    const placement = item[selection.part]!;
+    if (selection.part === "image") item.image = { ...item.image, x: placement.x + boundedX, y: placement.y + boundedY };
+    else if (selection.part === "label") item.label = { ...item.label, x: placement.x + boundedX, y: placement.y + boundedY };
+    else item.button = { ...item.button!, x: placement.x + boundedX, y: placement.y + boundedY };
+  }
+  return next;
 }
 
 /** Scale by a relative factor around the current centre, preserving aspect ratio. */
@@ -150,7 +187,7 @@ export function resizeCanvas(layout: CanvasLayout, width = layout.width, height 
   const nextWidth = clamp(width, COMPOSITION_LIMITS.canvasWidth.min, COMPOSITION_LIMITS.canvasWidth.max);
   const nextHeight = clamp(height, COMPOSITION_LIMITS.canvasHeight.min, COMPOSITION_LIMITS.canvasHeight.max);
   try {
-    return { width: nextWidth, height: nextHeight, items: Object.fromEntries(Object.entries(layout.items).map(([id, item]) => [id, { image: clampImage(item.image, nextWidth, nextHeight), label: clampLabel(item.label, nextWidth, nextHeight) }])) };
+    return { width: nextWidth, height: nextHeight, items: Object.fromEntries(Object.entries(layout.items).map(([id, item]) => [id, { image: clampImage(item.image, nextWidth, nextHeight), label: clampLabel(item.label, nextWidth, nextHeight), ...(item.button ? { button: clampLabel(item.button, nextWidth, nextHeight) } : {}) }])) };
   } catch { return cloneLayout(layout); }
 }
 
@@ -186,23 +223,30 @@ function readLayout(value: unknown, normalize: boolean): CanvasLayout {
   const items = Object.fromEntries(entries.map(([id, value]) => {
     if (!/^[A-Za-z0-9_-]{1,100}$/u.test(id)) throw new RangeError("Invalid composition item ID.");
     const item = record(value);
-    fields(item, ["image", "label"]);
+    fields(item, ["image", "label", "button"], ["image", "label"]);
     const sourceImage = record(item.image), sourceLabel = record(item.label);
     fields(sourceImage, IMAGE_FIELDS); fields(sourceLabel, LABEL_FIELDS);
+    const sourceButton = Object.hasOwn(item, "button") ? record(item.button) : null;
+    if (sourceButton) fields(sourceButton, LABEL_FIELDS);
     const image = Object.fromEntries(IMAGE_FIELDS.map(key => [key, finite(sourceImage[key])])) as ImagePlacement;
     const label = Object.fromEntries(LABEL_FIELDS.map(key => [key, finite(sourceLabel[key])])) as LabelPlacement;
-    if (normalize) return [id, { image: clampImage(image, width, height), label: clampLabel(label, width, height) }];
+    const button = sourceButton ? Object.fromEntries(LABEL_FIELDS.map(key => [key, finite(sourceButton[key])])) as LabelPlacement : undefined;
+    if (normalize) return [id, { image: clampImage(image, width, height), label: clampLabel(label, width, height), ...(button ? { button: clampLabel(button, width, height) } : {}) }];
     inRange(image.x, 0, width); inRange(image.y, 0, height);
     inRange(image.width, 16, 2400); inRange(image.height, 16, 2400); inRange(image.rotation, -180, 180);
     inRange(label.x, 0, width); inRange(label.y, 0, height);
     inRange(label.width, 50, 1200); inRange(label.height, 16, 2400);
-    for (const z of [image.z, label.z]) {
+    if (button) {
+      inRange(button.x, 0, width); inRange(button.y, 0, height);
+      inRange(button.width, 50, 1200); inRange(button.height, 16, 2400);
+    }
+    for (const z of [image.z, label.z, ...(button ? [button.z] : [])]) {
       inRange(z, 0, 1000);
       if (!Number.isInteger(z)) throw new RangeError("Composition z-index must be an integer.");
     }
     const bounds = imageBounds(image);
-    if (bounds.left < -EPSILON || bounds.top < -EPSILON || bounds.right > width + EPSILON || bounds.bottom > height + EPSILON || label.x + label.width > width + EPSILON || label.y + label.height > height + EPSILON) throw new RangeError("Composition placement is outside its canvas.");
-    return [id, { image, label }];
+    if (bounds.left < -EPSILON || bounds.top < -EPSILON || bounds.right > width + EPSILON || bounds.bottom > height + EPSILON || label.x + label.width > width + EPSILON || label.y + label.height > height + EPSILON || (button && (button.x + button.width > width + EPSILON || button.y + button.height > height + EPSILON))) throw new RangeError("Composition placement is outside its canvas.");
+    return [id, { image, label, ...(button ? { button } : {}) }];
   }));
   return { width, height, items };
 }

@@ -1,7 +1,8 @@
 export type CompositionSection = "beauty" | "inspiration" | "home";
 export type ImagePlacement = { x: number; y: number; width: number; height: number; rotation: number; z: number };
 export type LabelPlacement = { x: number; y: number; width: number; height: number; z: number };
-export type CanvasLayout = { width: number; height: number; items: Record<string, { image: ImagePlacement; label: LabelPlacement }> };
+/** Old saved compositions have no button and keep their combined caption placement. */
+export type CanvasLayout = { width: number; height: number; items: Record<string, { image: ImagePlacement; label: LabelPlacement; button?: LabelPlacement }> };
 export type CompositionDocument = { version: 1; sections: Partial<Record<CompositionSection, { desktop?: CanvasLayout; mobile?: CanvasLayout }>> };
 
 export class CompositionValidationError extends Error {}
@@ -35,10 +36,12 @@ function validateLayout(value: unknown): CanvasLayout {
   const items = Object.fromEntries(entries.map(([id, value]) => {
     if (!/^[A-Za-z0-9_-]{1,100}$/u.test(id)) throw new CompositionValidationError("Некорректный идентификатор желания");
     const placement = object(value);
-    fields(placement, ["image", "label"]);
+    fields(placement, ["image", "label", "button"], ["image", "label"]);
     const sourceImage = object(placement.image), sourceLabel = object(placement.label);
+    const sourceButton = Object.hasOwn(placement, "button") ? object(placement.button) : null;
     fields(sourceImage, ["x", "y", "width", "height", "rotation", "z"]);
     fields(sourceLabel, ["x", "y", "width", "height", "z"]);
+    if (sourceButton) fields(sourceButton, ["x", "y", "width", "height", "z"]);
     const image: ImagePlacement = {
       x: number(sourceImage.x, 0, width), y: number(sourceImage.y, 0, height),
       width: number(sourceImage.width, 16, 2400), height: number(sourceImage.height, 16, 2400),
@@ -53,7 +56,12 @@ function validateLayout(value: unknown): CanvasLayout {
       width: number(sourceLabel.width, 50, 1200), height: number(sourceLabel.height, 16, 2400), z: zIndex(sourceLabel.z),
     };
     if (label.x + label.width > width + EPSILON || label.y + label.height > height + EPSILON) throw new CompositionValidationError("Подпись выходит за границы холста");
-    return [id, { image, label }];
+    const button: LabelPlacement | undefined = sourceButton ? {
+      x: number(sourceButton.x, 0, width), y: number(sourceButton.y, 0, height),
+      width: number(sourceButton.width, 50, 1200), height: number(sourceButton.height, 16, 2400), z: zIndex(sourceButton.z),
+    } : undefined;
+    if (button && (button.x + button.width > width + EPSILON || button.y + button.height > height + EPSILON)) throw new CompositionValidationError("Кнопка выходит за границы холста");
+    return [id, { image, label, ...(button ? { button } : {}) }];
   }));
   return { width, height, items };
 }

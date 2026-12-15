@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { categoryKey, clampImage, clampLabel, cloneLayout, imageBounds, moveSelection, normalizeLayout, parseComposition, resizeCanvas, resolveLabelHeights, rotateImage, scaleImage, updateItemImage, updateItemLabel } from "./free-composition.ts";
+import { categoryKey, clampImage, clampLabel, cloneLayout, imageBounds, moveSelection, moveSelections, normalizeLayout, parseComposition, resizeCanvas, resolveLabelHeights, rotateImage, scaleImage, updateItemButton, updateItemImage, updateItemLabel } from "./free-composition.ts";
 import { validateComposition } from "../../supabase/functions/wishlist-api/_shared/composition.ts";
 
 const item = () => ({ image: { x: 240, y: 220, width: 200, height: 100, rotation: 0, z: 2 }, label: { x: 160, y: 260, width: 200, height: 90, z: 3 } });
+const splitItem = () => ({ ...item(), label: { x: 160, y: 260, width: 200, height: 40, z: 3 }, button: { x: 160, y: 300, width: 130, height: 44, z: 4 } });
 const layout = () => ({ width: 800, height: 1000, items: { first: item(), second: { image: { x: 600, y: 550, width: 100, height: 200, rotation: 30, z: 4 }, label: { x: 500, y: 650, width: 220, height: 100, z: 5 } } } });
 const document = value => ({ version: 1, sections: { beauty: { desktop: value } } });
 const close = (actual, expected, tolerance = 1e-8) => assert.ok(Math.abs(actual - expected) < tolerance, `${actual} should equal ${expected}`);
@@ -69,6 +70,51 @@ test("movement edits only the chosen part, stays in the canvas and is immutable"
   assert.equal(labelMoved.items.first.label.y, 0);
   assert.deepEqual(labelMoved.items.first.image, original.items.first.image);
   within(moved); within(labelMoved);
+});
+
+test("optional button placement preserves old documents and moves independently", () => {
+  const legacy = layout();
+  assert.deepEqual(parseComposition(document(legacy)), document(legacy));
+  assert.deepEqual(validateComposition(document(legacy)), document(legacy));
+  const original = layout();
+  original.items.first = splitItem();
+  within(original);
+  const cloned = cloneLayout(original);
+  cloned.items.first.button.y += 10;
+  assert.equal(original.items.first.button.y, 300);
+  const moved = moveSelection(original, { itemId: "first", part: "button" }, 20, -30);
+  assert.equal(moved.items.first.button.x, 180);
+  assert.equal(moved.items.first.button.y, 270);
+  assert.deepEqual(moved.items.first.label, original.items.first.label);
+  assert.deepEqual(moved.items.first.image, original.items.first.image);
+  const edited = updateItemButton(original, "first", { z: 12 });
+  assert.equal(edited.items.first.button.z, 12);
+  assert.deepEqual(updateItemButton(legacy, "first", { x: 20 }), legacy);
+  const resized = resizeCanvas(original, 800, 320);
+  assert.equal(resized.items.first.button.y, 276);
+  within(moved); within(edited); within(resized);
+});
+
+test("multi-selection uses one shared bounded delta and preserves spacing", () => {
+  const original = layout();
+  original.items.first = splitItem();
+  const selection = [
+    { itemId: "first", part: "image" },
+    { itemId: "first", part: "button" },
+    { itemId: "second", part: "label" },
+    { itemId: "first", part: "image" },
+  ];
+  const moved = moveSelections(original, selection, 900, -900);
+  assert.equal(moved.items.first.image.x - original.items.first.image.x, 80);
+  assert.equal(moved.items.first.button.x - original.items.first.button.x, 80);
+  assert.equal(moved.items.second.label.x - original.items.second.label.x, 80);
+  assert.equal(moved.items.first.image.y - original.items.first.image.y, -170);
+  assert.equal(moved.items.first.button.y - original.items.first.button.y, -170);
+  assert.equal(moved.items.second.label.y - original.items.second.label.y, -170);
+  assert.deepEqual(moved.items.first.label, original.items.first.label);
+  assert.deepEqual(moved.items.second.image, original.items.second.image);
+  assert.deepEqual(original.items.first, splitItem());
+  within(moved);
 });
 
 test("scale and rotation preserve aspect ratio and use an absolute angle", () => {
@@ -141,6 +187,10 @@ test("parser rejects entire malformed document including out-of-bounds rotations
     value => { value.items.first.label.width = 49; },
     value => { value.items.first.label.y = 990; },
     value => { value.items.first.label.color = "red"; },
+    value => { value.items.first.button = { ...splitItem().button, x: -1 }; },
+    value => { value.items.first.button = { ...splitItem().button, y: 980 }; },
+    value => { value.items.first.button = { ...splitItem().button, z: 1.5 }; },
+    value => { value.items.first.button = { ...splitItem().button, color: "red" }; },
     value => { value.items["bad/id"] = item(); },
     value => { value.items = Object.fromEntries(Array.from({ length: 301 }, (_, index) => [String(index), item()])); },
   ];

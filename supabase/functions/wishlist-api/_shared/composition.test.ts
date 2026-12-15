@@ -18,6 +18,18 @@ test("composition keeps center-based images, independent labels, overlapping ite
   assert.deepEqual(validateComposition(emptyComposition()), { version: 1, sections: {} });
 });
 
+test("composition accepts separately placed buttons while keeping old layouts valid", () => {
+  const oldLayout = fixture();
+  assert.equal(validateComposition(oldLayout).sections.beauty!.desktop!.items["fixture-one"].button, undefined);
+
+  const document = fixture(), item = document.sections.beauty!.desktop!.items["fixture-one"];
+  item.button = { x: 180, y: 80, width: 120, height: 55, z: 4 };
+  assert.deepEqual(validateComposition(document), document);
+
+  item.button.x = 281;
+  assert.throws(() => validateComposition(document), CompositionValidationError);
+});
+
 test("rotated image AABB must fit the canvas, including exact quarter turns", () => {
   const document = fixture(), image = document.sections.beauty!.desktop!.items["fixture-one"].image;
   Object.assign(image, { x: 100, y: 50, width: 100, height: 200, rotation: 90 });

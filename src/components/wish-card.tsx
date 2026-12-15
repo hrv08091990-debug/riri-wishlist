@@ -58,7 +58,10 @@ export function WishCard({ item, index, slot, ownerPrivacy, onReserve, onChanged
   const imageCrop = validImageCrop(item.imageCrop);
   const cropStyle = imageCrop ? { "--cutout-aspect": imageCrop.width / imageCrop.height * sourceAspect } as CSSProperties : undefined;
   const imagePlacement: CSSProperties | undefined = placement ? { position: "absolute", left: placement.image.x, top: placement.image.y, width: placement.image.width, height: placement.image.height, transform: `translate(-50%, -50%) rotate(${placement.image.rotation}deg)`, transformOrigin: "50% 50%", zIndex: placement.image.z, "--free-image-height": `${placement.image.height}px` } as CSSProperties : undefined;
-  const labelPlacement: CSSProperties | undefined = placement ? { position: "absolute", left: placement.label.x, top: placement.label.y, width: placement.label.width, minHeight: placement.label.height, transform: "none", zIndex: placement.label.z } : undefined;
+  const separateControls = Boolean(placement?.button);
+  const labelPlacement: CSSProperties | undefined = placement && !separateControls ? { position: "absolute", left: placement.label.x, top: placement.label.y, width: placement.label.width, minHeight: placement.label.height, transform: "none", zIndex: placement.label.z } : undefined;
+  const textPlacement: CSSProperties | undefined = placement?.button ? { position: "absolute", left: placement.label.x, top: placement.label.y, width: placement.label.width, minHeight: placement.label.height, transform: "none", zIndex: placement.label.z } : undefined;
+  const buttonPlacement: CSSProperties | undefined = placement?.button ? { position: "absolute", left: placement.button.x, top: placement.button.y, width: placement.button.width, minHeight: placement.button.height, transform: "none", zIndex: placement.button.z } : undefined;
   async function reservationAction(action: "purchased" | "cancel") {
     setBusy(true);
     try {
@@ -70,7 +73,12 @@ export function WishCard({ item, index, slot, ownerPrivacy, onReserve, onChanged
     } catch (error) { onNotice(error instanceof Error ? error.message : "Не удалось изменить бронь"); }
     finally { setBusy(false); }
   }
-  return <article className={"wish-card collage-piece wish-card--" + treatment + (closed ? " wish-card--dimmed" : "") + (mine ? " wish-card--mine" : "") + (placement ? " wish-card--free" : "")} data-state={state} data-composition={index % 7} data-slot={slot} data-item-id={item.id} data-hero={hero ? "true" : undefined}>
+  const controls = editor ? <GiftButton tabIndex={-1} aria-hidden="true" sparkle={index % 3 === 0}>Это подарю я</GiftButton>
+    : ownerPrivacy ? <GiftButton onClick={() => onNotice("Эта кнопка показана для просмотра оформления. Бронировать подарки могут гости; их выбор от вас скрыт.")} sparkle={index % 3 === 0}>Это подарю я</GiftButton>
+    : mine ? <div className="mine-actions">{mineStatus === "reserved" ? <button type="button" disabled={busy} onClick={() => void reservationAction("purchased")}>Уже куплено</button> : <span className="wish-card__unavailable">вы уже отметили купленным</span>}<button type="button" className="button-quiet" disabled={busy} onClick={() => void reservationAction("cancel")}>Снять мою бронь</button></div>
+    : state === "available" || state === "partial" ? <GiftButton onClick={onReserve} sparkle={index % 3 === 0}>Это подарю я</GiftButton>
+    : <span className="wish-card__unavailable">это желание уже выбрали</span>;
+  return <article className={"wish-card collage-piece wish-card--" + treatment + (closed ? " wish-card--dimmed" : "") + (mine ? " wish-card--mine" : "") + (placement ? " wish-card--free" : "") + (separateControls ? " wish-card--split" : "")} data-state={state} data-composition={index % 7} data-slot={slot} data-item-id={item.id} data-hero={hero ? "true" : undefined}>
     <a className="wish-card__visual collage-visual" style={imagePlacement} data-composition-part="image" data-item-id={item.id} data-testid={"composition-image-" + item.id} href={editor ? undefined : safeExternalUrl(item.sourceUrl)} target={editor ? undefined : "_blank"} rel="noreferrer noopener" referrerPolicy="no-referrer" tabIndex={editor ? 0 : undefined} role={editor ? "button" : undefined} aria-label={(editor ? "Выбрать изображение: " : "Открыть источник: ") + item.title}>
       <span className="wish-card__image-bed" aria-hidden="true" />
       <svg className="wish-card__flow-lines" viewBox="0 0 300 260" preserveAspectRatio="none" aria-hidden="true">
@@ -81,9 +89,9 @@ export function WishCard({ item, index, slot, ownerPrivacy, onReserve, onChanged
       <span className="wish-card__shade" aria-hidden="true" />
       {closed && <p className="wish-card__state">{state === "purchased" ? "Уже куплено" : "Уже выбрано"}</p>}
     </a>
-    <div className="collage-label" style={labelPlacement} data-composition-part="label" data-item-id={item.id} data-testid={"composition-label-" + item.id} tabIndex={editor ? 0 : undefined} role={editor ? "button" : undefined} aria-label={editor ? "Выбрать подпись: " + item.title : undefined}><div className="wish-card__caption"><h3><a href={editor ? undefined : safeExternalUrl(item.sourceUrl)} target={editor ? undefined : "_blank"} rel="noreferrer noopener" tabIndex={editor ? -1 : undefined}>{item.title}</a></h3></div>
-    {editor ? <div className="wish-card__actions"><GiftButton tabIndex={-1} aria-hidden="true" sparkle={index % 3 === 0}>Это подарю я</GiftButton></div> : ownerPrivacy ? <div className="wish-card__actions"><GiftButton onClick={() => onNotice("Эта кнопка показана для просмотра оформления. Бронировать подарки могут гости; их выбор от вас скрыт.")} sparkle={index % 3 === 0}>Это подарю я</GiftButton></div> : <div className="wish-card__actions">
-      {mine ? <div className="mine-actions">{mineStatus === "reserved" ? <button type="button" disabled={busy} onClick={() => void reservationAction("purchased")}>Уже куплено</button> : <span className="wish-card__unavailable">вы уже отметили купленным</span>}<button type="button" className="button-quiet" disabled={busy} onClick={() => void reservationAction("cancel")}>Снять мою бронь</button></div> : state === "available" || state === "partial" ? <GiftButton onClick={onReserve} sparkle={index % 3 === 0}>Это подарю я</GiftButton> : <span className="wish-card__unavailable">это желание уже выбрали</span>}
-    </div>}</div>
+    <div className="collage-label" style={labelPlacement}>
+      <div className="wish-card__caption" style={textPlacement} data-composition-part="label" data-item-id={item.id} data-testid={"composition-label-" + item.id} tabIndex={editor ? 0 : undefined} role={editor ? "button" : undefined} aria-label={editor ? "Выбрать текст: " + item.title : undefined}><h3><a href={editor ? undefined : safeExternalUrl(item.sourceUrl)} target={editor ? undefined : "_blank"} rel="noreferrer noopener" tabIndex={editor ? -1 : undefined}>{item.title}</a></h3></div>
+      <div className="wish-card__actions" style={buttonPlacement} data-composition-part="button" data-item-id={item.id} data-testid={"composition-button-" + item.id} tabIndex={editor ? 0 : undefined} role={editor ? "button" : undefined} aria-label={editor ? "Выбрать кнопку: " + item.title : undefined}>{controls}</div>
+    </div>
   </article>;
 }
