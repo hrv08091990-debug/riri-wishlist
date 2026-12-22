@@ -55,9 +55,9 @@ export async function signInOwner(password: string): Promise<void> {
 }
 
 export async function signOutOwner(destination: "#/" | "#/studio" = "#/studio"): Promise<void> {
-  clearOwnerSession();
   // A remembered guest token would expose reservation states to the owner.
   // An explicit switch to guest mode starts at the invitation-code screen.
   clearGuestAccess();
+  clearOwnerSession();
   window.location.hash = destination;
 }
