@@ -72,9 +72,11 @@ export function App() {
     return unsubscribe;
   }, []);
   const signOut = () => { void signOutOwner().catch(e => setError(e instanceof Error ? e.message : "Не удалось выйти из Studio.")); };
+  const openGuestEntry = () => { void signOutOwner("#/").catch(e => setError(e instanceof Error ? e.message : "Не удалось открыть гостевой вход.")); };
   let content;
   if (configurationError && !preview) content = <StateScreen title="Подключение"><p role="alert">{configurationError}</p></StateScreen>;
   else if (route === "/compose" && preview) content = <CompositionEditor />;
+  else if (ownerAuth.status === "locked" && route === "/") content = <OwnerLogin locked collectionRoute onSignOut={openGuestEntry} />;
   else if (ownerAuth.status === "locked") content = <OwnerLogin locked onSignOut={signOut} />;
   else if (route === "/studio" || route === "/compose") content = <StudioRoute key={ownerAuth.status + route} auth={ownerAuth} onSignOut={signOut} composition={route === "/compose"} />;
   else if (route.startsWith("/cancel/")) content = <CancelReservation key={route} token={route.slice(8)} />;

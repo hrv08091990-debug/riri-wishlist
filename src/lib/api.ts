@@ -54,8 +54,10 @@ export async function signInOwner(password: string): Promise<void> {
   saveOwnerSession(body.ownerToken, body.expiresAt);
 }
 
-export async function signOutOwner(): Promise<void> {
+export async function signOutOwner(destination: "#/" | "#/studio" = "#/studio"): Promise<void> {
   clearOwnerSession();
-  clearImageUrlCache();
-  window.location.hash = "#/studio";
+  // A remembered guest token would expose reservation states to the owner.
+  // An explicit switch to guest mode starts at the invitation-code screen.
+  clearGuestAccess();
+  window.location.hash = destination;
 }
