@@ -12,6 +12,7 @@ import { ViewportLayer } from "@/components/viewport-layer";
 import { apiFetch } from "@/lib/api";
 import { assetUrl } from "@/lib/assets";
 import { clearImageUrlCache, rememberSignedImageUrls, reusableSignedImageUrl } from "@/lib/image-identity";
+import { readCompleteJson } from "@/lib/read-complete-json";
 import { COLLECTION_CATEGORIES, collectionCategory } from "@/lib/categories";
 import type { WishItem } from "@/lib/wish-item";
 export type { WishItem } from "@/lib/wish-item";
@@ -31,7 +32,6 @@ type ReservationResult = {
 };
 
 const COLLECTION_TIMEOUT_MS = 20_000;
-const COLLECTION_TIMEOUT_MESSAGE = "Коллекция не загрузилась за 20 секунд. Проверьте соединение и попробуйте ещё раз.";
 
 async function readJson<T>(response: Response): Promise<T & ApiError> {
   try {
@@ -59,17 +59,21 @@ export function WishlistApp() {
     activeRequest.current = controller;
     if (!silent) { setNotice(""); setLoading(true); }
     let timedOut = false;
+    let phase: "headers" | "body" = "headers";
+    const timeoutMessage = () => phase === "headers"
+      ? "Не удалось получить ответ для коллекции за 20 секунд. Попробуйте ещё раз."
+      : "Ответ пришёл, но список не удалось прочитать за 20 секунд. Попробуйте ещё раз.";
     let timeoutId: number | undefined;
     const deadline = new Promise<never>((_, reject) => {
       timeoutId = window.setTimeout(() => {
         timedOut = true;
-        reject(new Error(COLLECTION_TIMEOUT_MESSAGE));
+        reject(new Error(timeoutMessage()));
         controller.abort();
       }, COLLECTION_TIMEOUT_MS);
     });
     try {
       const response = await Promise.race([apiFetch("/api/items", { signal: controller.signal }), deadline]);
-      if (timedOut) throw new Error(COLLECTION_TIMEOUT_MESSAGE);
+      if (timedOut) throw new Error(timeoutMessage());
       if (controller.signal.aborted) return;
       if (response.status === 401 || response.status === 403) {
         clearImageUrlCache();
@@ -78,8 +82,9 @@ export function WishlistApp() {
         setComposition(null);
         return;
       }
-      const payload = await Promise.race([readJson<{ items?: WishItem[]; ownerPrivacy?: boolean; composition?: unknown }>(response), deadline]);
-      if (timedOut) throw new Error(COLLECTION_TIMEOUT_MESSAGE);
+      phase = "body";
+      const payload = await Promise.race([readCompleteJson<{ items?: WishItem[]; ownerPrivacy?: boolean; composition?: unknown } & ApiError>(response), deadline]);
+      if (timedOut) throw new Error(timeoutMessage());
       if (controller.signal.aborted) return;
       if (!response.ok) throw new Error(payload.message || payload.error || "Не удалось загрузить коллекцию");
       if (!Array.isArray(payload.items)) throw new Error("Коллекция пришла не полностью. Попробуйте загрузить её ещё раз.");
