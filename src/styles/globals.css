@@ -942,6 +942,16 @@ img {
   color: rgb(241 231 216 / 56%);
 }
 
+.empty-collection .gift-button {
+  margin-top: 20px;
+}
+
+.empty-collection--error p {
+  color: #e8d2bb;
+  line-height: 1.35;
+  max-width: 42ch;
+}
+
 .site-footer {
   align-items: center;
   border-top: 1px solid var(--line);

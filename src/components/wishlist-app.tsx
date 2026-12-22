@@ -30,6 +30,9 @@ type ReservationResult = {
   emailDelivery?: "sent" | "not_configured" | "failed";
 };
 
+const COLLECTION_TIMEOUT_MS = 20_000;
+const COLLECTION_TIMEOUT_MESSAGE = "Коллекция не загрузилась за 20 секунд. Проверьте соединение и попробуйте ещё раз.";
+
 async function readJson<T>(response: Response): Promise<T & ApiError> {
   try {
     return (await response.json()) as T & ApiError;
@@ -54,9 +57,19 @@ export function WishlistApp() {
     activeRequest.current?.abort();
     const controller = new AbortController();
     activeRequest.current = controller;
-    if (!silent) setLoading(true);
+    if (!silent) { setNotice(""); setLoading(true); }
+    let timedOut = false;
+    let timeoutId: number | undefined;
+    const deadline = new Promise<never>((_, reject) => {
+      timeoutId = window.setTimeout(() => {
+        timedOut = true;
+        reject(new Error(COLLECTION_TIMEOUT_MESSAGE));
+        controller.abort();
+      }, COLLECTION_TIMEOUT_MS);
+    });
     try {
-      const response = await apiFetch("/api/items", { signal: controller.signal });
+      const response = await Promise.race([apiFetch("/api/items", { signal: controller.signal }), deadline]);
+      if (timedOut) throw new Error(COLLECTION_TIMEOUT_MESSAGE);
       if (controller.signal.aborted) return;
       if (response.status === 401 || response.status === 403) {
         clearImageUrlCache();
@@ -65,10 +78,12 @@ export function WishlistApp() {
         setComposition(null);
         return;
       }
-      const payload = await readJson<{ items?: WishItem[]; ownerPrivacy?: boolean; composition?: unknown }>(response);
+      const payload = await Promise.race([readJson<{ items?: WishItem[]; ownerPrivacy?: boolean; composition?: unknown }>(response), deadline]);
+      if (timedOut) throw new Error(COLLECTION_TIMEOUT_MESSAGE);
       if (controller.signal.aborted) return;
       if (!response.ok) throw new Error(payload.message || payload.error || "Не удалось загрузить коллекцию");
-      const incomingItems = rememberSignedImageUrls(Array.isArray(payload.items) ? payload.items : []);
+      if (!Array.isArray(payload.items)) throw new Error("Коллекция пришла не полностью. Попробуйте загрузить её ещё раз.");
+      const incomingItems = rememberSignedImageUrls(payload.items);
       setItems(previous => {
         const byId = new Map(previous.map(item => [item.id, item]));
         return incomingItems.map(item => {
@@ -81,11 +96,12 @@ export function WishlistApp() {
       setComposition(parseComposition(payload.composition));
       setAccessRequired(false);
     } catch (error) {
-      if (!controller.signal.aborted && !silent) setNotice(error instanceof Error ? error.message : "Не удалось загрузить коллекцию");
+      if ((!controller.signal.aborted || timedOut) && !silent) setNotice(error instanceof Error ? error.message : "Не удалось загрузить коллекцию");
     } finally {
+      if (timeoutId !== undefined) window.clearTimeout(timeoutId);
       if (activeRequest.current === controller) {
         activeRequest.current = null;
-        if (!controller.signal.aborted) setLoading(false);
+        if (!controller.signal.aborted || timedOut) setLoading(false);
       }
     }
   }, []);
@@ -116,7 +132,7 @@ export function WishlistApp() {
     category, items.filter(item => collectionCategory(item.category, item.title) === category),
   ] as const).filter(([, values]) => values.length > 0), [items]);
 
-  if (accessRequired) return <AccessGate onUnlocked={loadItems} />;
+  if (accessRequired) return <AccessGate onUnlocked={() => { setAccessRequired(false); return loadItems(); }} />;
 
   return (
     <main className="wishlist-shell collection-v2 collection-v3 collection-v4">
@@ -136,7 +152,7 @@ export function WishlistApp() {
         {ownerPrivacy ? <p>Кнопки показаны как для гостей. Выбранные подарки скрыты — сюрприз сохранён. <a href="#/studio">Управление коллекцией</a></p> : <p>Выберите желание и погасите над ним свет —<br />пусть оно останется вашим маленьким секретом.</p>}
       </div>
 
-      {loading ? <LoadingCollection /> : items.length === 0 ? <EmptyCollection notice={notice} /> : (
+      {loading ? <LoadingCollection /> : items.length === 0 ? <EmptyCollection notice={notice} onRetry={() => { setNotice(""); void loadItems(); }} /> : (
         <div className="collection-sections collage-sections">
           {categories.map(([category, categoryItems]) => <section className="collection-section" id={categoryAnchor(category)} key={category} aria-labelledby={"heading-" + categoryAnchor(category)}>
             <header className="collection-section__header"><h2 id={"heading-" + categoryAnchor(category)}>{category}</h2><span aria-hidden="true" /></header>
@@ -145,7 +161,7 @@ export function WishlistApp() {
         </div>
       )}
 
-      {notice && <ViewportLayer><div className="toast" role="status" aria-live="polite">{notice}<button type="button" onClick={() => setNotice("")} aria-label="Закрыть">×</button></div></ViewportLayer>}
+      {notice && items.length > 0 && <ViewportLayer><div className="toast" role="status" aria-live="polite">{notice}<button type="button" onClick={() => setNotice("")} aria-label="Закрыть">×</button></div></ViewportLayer>}
       <footer className="site-footer"><span aria-hidden="true">✧</span><p>Спасибо, что выбираете с вниманием.</p><a href="#/studio">Личное пространство</a></footer>
       {selected && !ownerPrivacy && <ReservationDialog item={selected} onClose={() => setSelected(null)} onReserved={async message => { setNotice(message); setSelected(null); await loadItems(true); }} />}
     </main>
@@ -376,12 +392,13 @@ function LoadingCollection() {
   );
 }
 
-function EmptyCollection({ notice }: { notice: string }) {
+function EmptyCollection({ notice, onRetry }: { notice: string; onRetry: () => void }) {
   return (
-    <section className="empty-collection">
+    <section className={notice ? "empty-collection empty-collection--error" : "empty-collection"}>
       <span aria-hidden="true">✦</span>
-      <h2>Коллекция пока готовится</h2>
+      <h2>{notice ? "Не удалось загрузить коллекцию" : "Коллекция пока готовится"}</h2>
       <p>{notice || "Здесь скоро появятся первые желания."}</p>
+      {notice && <GiftButton type="button" onClick={onRetry}>Попробовать ещё раз</GiftButton>}
     </section>
   );
 }
