@@ -1,5 +1,5 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import { safeFetchProduct, validatePublicHttpsUrl } from "./_shared/product-import.ts";
+import { safeFetchProduct, validatePublicHttpsUrl, WildberriesImportError } from "./_shared/product-import.ts";
 import { constantTimeEqual, createStoredAccessCode, encryptEmail, randomToken, sha256, signToken, verifyAccessCode, verifyToken } from "./_shared/security.ts";
 import { CompositionValidationError, emptyComposition, validateComposition, type CompositionDocument } from "./_shared/composition.ts";
 
@@ -15,6 +15,7 @@ const AUDIENCE = "private-wishlist";
 const TABLES = { items: "wishlist_items", settings: "wishlist_settings", events: "wishlist_events" };
 const COMPOSITION_KEY = "composition_v1";
 const OWNER_PASSWORD_KEY = "owner_password_v1";
+const MAX_OWNER_IMAGE_BYTES = 5 * 1024 * 1024;
 type CompositionEnvelope = { revision: string | null; composition: CompositionDocument };
 type OwnerPasswordSetting = { present: boolean; value: { raw: string; generation: string } | null };
 
@@ -67,6 +68,43 @@ async function body(request: Request, maximum = 65536): Promise<Row> {
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error();
     return parsed as Row;
   } catch { throw new ApiError(400, "INVALID_JSON", "Некорректный запрос"); }
+}
+async function uploadOwnerImage(request: Request, db: Db): Promise<Row> {
+  if (request.headers.get("Content-Type")?.split(";", 1)[0].trim().toLowerCase() !== "image/png") {
+    throw new ApiError(415, "INVALID_IMAGE", "Загрузите изображение PNG с прозрачным фоном");
+  }
+  if (Number(request.headers.get("Content-Length") ?? 0) > MAX_OWNER_IMAGE_BYTES) {
+    throw new ApiError(413, "IMAGE_TOO_LARGE", "Изображение должно быть не больше 5 МБ");
+  }
+  if (!request.body) throw new ApiError(400, "INVALID_IMAGE", "Выберите изображение PNG");
+  const reader = request.body.getReader(), chunks: Uint8Array[] = [];
+  let total = 0;
+  while (true) {
+    const part = await reader.read();
+    if (part.done) break;
+    total += part.value.byteLength;
+    if (total > MAX_OWNER_IMAGE_BYTES) { await reader.cancel(); throw new ApiError(413, "IMAGE_TOO_LARGE", "Изображение должно быть не больше 5 МБ"); }
+    chunks.push(part.value);
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+  const signature = [137, 80, 78, 71, 13, 10, 26, 10];
+  if (bytes.length < 33 || signature.some((value, index) => bytes[index] !== value) ||
+      bytes[12] !== 73 || bytes[13] !== 72 || bytes[14] !== 68 || bytes[15] !== 82) {
+    throw new ApiError(400, "INVALID_IMAGE", "Файл не является изображением PNG");
+  }
+  const header = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const width = header.getUint32(16), height = header.getUint32(20);
+  if (width < 64 || height < 64 || width > 4096 || height > 4096 || bytes[25] !== 6) {
+    throw new ApiError(400, "INVALID_IMAGE", "Нужен PNG с прозрачностью размером от 64 до 4096 пикселей");
+  }
+  const path = `catalog/${crypto.randomUUID()}.png`;
+  const bucket = db.storage.from("wishlist-images");
+  const { error } = await bucket.upload(path, bytes, { contentType: "image/png", cacheControl: "3600", upsert: false });
+  if (error) throw new ApiError(503, "IMAGE_UPLOAD_FAILED", "Не удалось сохранить изображение. Попробуйте ещё раз");
+  const signed = await bucket.createSignedUrl(path, 3600);
+  return { imageSource: `storage://${path}`, imageUrl: signed.error ? null : signed.data?.signedUrl ?? null };
 }
 function string(value: unknown, maximum: number, mandatory = false): string | null {
   if (value === null || value === undefined || value === "") {
@@ -467,13 +505,17 @@ export async function handleRequest(request: Request, env: RuntimeEnv, injectedD
     mustOwner(ctx);
     if (route === "/api/owner/composition" && request.method === "GET") return json((await readComposition(db)).envelope, headers);
     if (route === "/api/owner/composition" && request.method === "POST") return json(await saveComposition(request, db), headers);
+    if (route === "/api/owner/images" && request.method === "POST") return json(await uploadOwnerImage(request, db), headers, 201);
     if (route === "/api/owner/session" && request.method === "GET") return json({ owner: ctx.owner }, headers);
     if (route === "/api/owner/stats" && request.method === "GET") return json(await rpc(db, "wishlist_stats"), headers);
     if (route === "/api/owner/items" && request.method === "GET") return json({ items: await listItems(db, ctx, true) }, headers);
     if (route === "/api/owner/import" && request.method === "POST") {
       const input = await body(request);
       try { return json({ draft: await safeFetchProduct(string(input.url, 2000, true)!) }, headers); }
-      catch { throw new ApiError(400, "IMPORT_FAILED", "Не удалось прочитать страницу. Заполните карточку вручную"); }
+      catch (error) {
+        if (error instanceof WildberriesImportError) throw new ApiError(400, "IMPORT_FAILED", "Wildberries не открыл данные товара. Заполните карточку вручную");
+        throw new ApiError(400, "IMPORT_FAILED", "Не удалось прочитать страницу. Заполните карточку вручную");
+      }
     }
     if (route === "/api/owner/access-code" && request.method === "POST") {
       const code = string((await body(request)).code, 160, true)!;

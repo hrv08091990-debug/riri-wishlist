@@ -12,8 +12,8 @@ const env: RuntimeEnv = {
 const guestId = "00000000-0000-4000-8000-000000000001";
 const sample = { id: "fixture-item", title: "Fixture wish", brand: null, description: null, category: "Fixture", source_url: "https://example.test/product", image_url: null, image_storage_path: "catalog/opaque.webp", price_exact: 1499, currency: "RUB", size: null, color: null, variant: null, desired_quantity: 1, priority: 0, allow_alternatives: false, lifecycle: "active", card_size: "standard", sort_order: 1, price_checked_at: 1000, created_at: 1000, updated_at: 1000 };
 
-function fakeDb(options: { generation?: string; owner?: boolean; rows?: Record<string, unknown>[]; signingError?: boolean; missingImages?: string[] } = {}) {
-  const state = { rpcNames: [] as string[], savedItems: [] as Record<string, unknown>[], priceUpdates: [] as Record<string, unknown>[], signedImages: 0, signedBatches: 0, signedPaths: [] as string[], authCalls: 0, tables: [] as string[] };
+function fakeDb(options: { generation?: string; owner?: boolean; rows?: Record<string, unknown>[]; signingError?: boolean; missingImages?: string[]; uploadError?: boolean } = {}) {
+  const state = { rpcNames: [] as string[], savedItems: [] as Record<string, unknown>[], priceUpdates: [] as Record<string, unknown>[], signedImages: 0, signedBatches: 0, signedPaths: [] as string[], uploads: [] as { path: string; bytes: Uint8Array; options: Record<string, unknown> }[], authCalls: 0, tables: [] as string[] };
   const rows: Record<string, unknown>[] = options.rows ?? [{ ...sample }];
   function builder(table: string) {
     const filters: Record<string, unknown> = {};
@@ -35,6 +35,10 @@ function fakeDb(options: { generation?: string; owner?: boolean; rows?: Record<s
     from(table: string) { state.tables.push(table); return builder(table); },
     auth: { getUser() { state.authCalls++; return Promise.resolve({ data: { user: options.owner ? { email: "owner@example.test", email_confirmed_at: "2026-01-01", user_metadata: { full_name: "Fixture owner" } } : null }, error: null }); } },
     storage: { from(bucket: string) { assert.equal(bucket, "wishlist-images"); return {
+      upload(path: string, bytes: Uint8Array, uploadOptions: Record<string, unknown>) {
+        state.uploads.push({ path, bytes, options: uploadOptions });
+        return Promise.resolve({ data: options.uploadError ? null : { path }, error: options.uploadError ? { message: "Storage unavailable" } : null });
+      },
       createSignedUrl() { state.signedImages++; return Promise.resolve({ data: { signedUrl: "https://storage.example.test/private-image" }, error: null }); },
       createSignedUrls(paths: string[], expiresIn: number) {
         assert.equal(expiresIn, 3600);
@@ -72,6 +76,15 @@ function request(path: string, method = "GET", headers: Record<string, string> =
 async function guestHeaders(generation = "1") {
   const exp = Math.floor(Date.now() / 1000) + 3600;
   return { Authorization: `Bearer ${await signToken({ v: 1, purpose: "access", aud: "private-wishlist", generation, exp }, env.WISHLIST_SESSION_SECRET!)}`, "X-Wishlist-Guest": await signToken({ v: 1, purpose: "guest", aud: "private-wishlist", guestId, exp }, env.WISHLIST_SESSION_SECRET!) };
+}
+// Valid 64 × 64 transparent RGBA PNG, kept inline so the upload contract has no external fixture.
+const transparentPng = Uint8Array.from(Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAJ0lEQVR4nO3BAQ0AAADCoPdPbQ43oAAAAAAAAAAAAAAAAAAAAIB3A0BAAAGP8slRAAAAAElFTkSuQmCC", "base64"));
+function imageRequest(bytes: Uint8Array, mime = "image/png", headers: Record<string, string> = {}) {
+  return new Request("https://project.example.test/functions/v1/wishlist-api/api/owner/images", {
+    method: "POST",
+    headers: { Origin: "https://example.github.io", Authorization: "Bearer verified-owner-fixture", "Content-Type": mime, ...headers },
+    body: new Blob([Uint8Array.from(bytes)]),
+  });
 }
 
 test("CORS fails closed before touching data", async () => {
@@ -183,6 +196,52 @@ test("owner form has a persistent private source separate from preview URL", asy
   const response = await handleRequest(request("/api/owner/items", "GET", { Authorization: "Bearer verified-owner-fixture" }), env, db), result = await response.json();
   assert.equal(result.items[0].imageSource, "storage://catalog/opaque.webp");
   assert.equal(result.items[0].imageUrl, "https://storage.example.test/catalog/opaque.webp"); assert.equal("availability" in result.items[0], false);
+});
+test("owner can upload a transparent PNG to private storage and receive a persistent source", async () => {
+  const { db, state } = fakeDb({ owner: true });
+  const response = await handleRequest(imageRequest(transparentPng), env, db);
+  const result = await response.json();
+  assert.equal(response.status, 201);
+  assert.match(result.imageSource, /^storage:\/\/catalog\/[a-f0-9-]+\.png$/u);
+  assert.equal(result.imageUrl, "https://storage.example.test/private-image");
+  assert.equal(state.uploads.length, 1);
+  assert.equal(state.uploads[0].path, result.imageSource.slice("storage://".length));
+  assert.deepEqual(state.uploads[0].bytes, transparentPng);
+  assert.deepEqual(state.uploads[0].options, { contentType: "image/png", cacheControl: "3600", upsert: false });
+  assert.equal(state.signedImages, 1);
+});
+test("a guest cannot upload images even with a valid PNG", async () => {
+  const { db, state } = fakeDb();
+  const response = await handleRequest(imageRequest(transparentPng, "image/png", await guestHeaders()), env, db);
+  assert.equal(response.status, 403);
+  assert.equal(state.uploads.length, 0);
+  assert.equal(state.signedImages, 0);
+});
+test("image upload rejects wrong format, missing transparency and oversized content before Storage", async () => {
+  const { db, state } = fakeDb({ owner: true });
+  const wrongMime = await handleRequest(imageRequest(transparentPng, "image/jpeg"), env, db);
+  assert.equal(wrongMime.status, 415);
+  assert.equal((await wrongMime.json()).code, "INVALID_IMAGE");
+  const wrongBytes = await handleRequest(imageRequest(new Uint8Array(transparentPng.length)), env, db);
+  assert.equal(wrongBytes.status, 400);
+  assert.equal((await wrongBytes.json()).code, "INVALID_IMAGE");
+  const opaque = Uint8Array.from(transparentPng);
+  opaque[25] = 2;
+  const noAlpha = await handleRequest(imageRequest(opaque), env, db);
+  assert.equal(noAlpha.status, 400);
+  assert.equal((await noAlpha.json()).code, "INVALID_IMAGE");
+  const oversized = await handleRequest(imageRequest(new Uint8Array(5 * 1024 * 1024 + 1)), env, db);
+  assert.equal(oversized.status, 413);
+  assert.equal((await oversized.json()).code, "IMAGE_TOO_LARGE");
+  assert.equal(state.uploads.length, 0);
+});
+test("Storage failure is reported without returning an unusable image source", async () => {
+  const { db, state } = fakeDb({ owner: true, uploadError: true });
+  const response = await handleRequest(imageRequest(transparentPng), env, db);
+  assert.equal(response.status, 503);
+  assert.equal((await response.json()).code, "IMAGE_UPLOAD_FAILED");
+  assert.equal(state.uploads.length, 1);
+  assert.equal(state.signedImages, 0);
 });
 test("owner writes reject nonpublic URLs before mutation", async () => {
   const { db, state } = fakeDb({ owner: true });

@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { Dispatch, FormEvent, SetStateAction, useCallback, useEffect, useMemo, useState } from "react";
 import { apiFetch } from "@/lib/api";
 import { COLLECTION_CATEGORIES, collectionCategory } from "@/lib/categories";
 import { ViewportLayer } from "@/components/viewport-layer";
@@ -37,6 +37,7 @@ type Draft = {
   priceNote: string;
   imageUrl: string;
   imagePreviewUrl: string;
+  transparentImageUploaded: boolean;
   sourceUrl: string;
   size: string;
   color: string;
@@ -97,6 +98,7 @@ const EMPTY_DRAFT: Draft = {
   priceNote: "",
   imageUrl: "",
   imagePreviewUrl: "",
+  transparentImageUploaded: false,
   sourceUrl: "",
   size: "",
   color: "",
@@ -538,13 +540,36 @@ function DraftForm({
   onCancel,
 }: {
   draft: Draft;
-  onChange: (draft: Draft) => void;
+  onChange: Dispatch<SetStateAction<Draft>>;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
   busy: boolean;
   onCancel: () => void;
 }) {
+  const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState("");
   function field<K extends keyof Draft>(key: K, value: Draft[K]) {
-    onChange({ ...draft, [key]: value });
+    onChange((previous) => ({ ...previous, [key]: value }));
+  }
+
+  async function uploadImage(file: File) {
+    setUploading(true);
+    setUploadError("");
+    try {
+      const response = await apiFetch("/api/owner/images", {
+        method: "POST",
+        headers: { "Content-Type": "image/png" },
+        body: file,
+      });
+      const payload = await parseJson<{ imageSource?: string; imageUrl?: string | null }>(response);
+      if (!response.ok || !payload.imageSource) {
+        throw new Error(payload.message || payload.error || "Не удалось загрузить изображение");
+      }
+      onChange((previous) => ({ ...previous, imageUrl: payload.imageSource!, imagePreviewUrl: payload.imageUrl ?? "", transparentImageUploaded: true }));
+    } catch (error) {
+      setUploadError(error instanceof Error ? error.message : "Не удалось загрузить изображение");
+    } finally {
+      setUploading(false);
+    }
   }
 
   return (
@@ -616,7 +641,22 @@ function DraftForm({
         </label>
         <label className="field-wide">
           Изображение
-          <input type="text" inputMode="url" value={draft.imageUrl} onChange={(event) => field("imageUrl", event.target.value)} />
+          <input type="text" inputMode="url" value={draft.imageUrl} onChange={(event) => onChange((previous) => ({ ...previous, imageUrl: event.target.value, transparentImageUploaded: false }))} />
+        </label>
+        <label className="field-wide">
+          PNG без фона
+          <input
+            type="file"
+            accept="image/png"
+            disabled={uploading}
+            onChange={(event) => {
+              const file = event.currentTarget.files?.[0];
+              event.currentTarget.value = "";
+              if (file) void uploadImage(file);
+            }}
+          />
+          {uploading && <span>Загружаю изображение…</span>}
+          {uploadError && <span className="form-error" role="alert">{uploadError}</span>}
         </label>
         <label className="field-wide">
           Короткая заметка
@@ -624,7 +664,7 @@ function DraftForm({
         </label>
         <div className="draft-form__actions field-wide">
           <button type="button" className="button-quiet" onClick={onCancel}>Отмена</button>
-          <button type="submit" disabled={busy || !draft.title || !draft.sourceUrl}>
+          <button type="submit" disabled={busy || uploading || !draft.title || !draft.sourceUrl}>
             {busy ? "Публикую…" : "Опубликовать"}
           </button>
         </div>
@@ -716,6 +756,7 @@ function EditDialog({
     priceNote: item.priceNote ?? "",
     imageUrl: item.imageSource ?? item.imageUrl ?? "",
     imagePreviewUrl: item.imageUrl ?? "",
+    transparentImageUploaded: false,
     sourceUrl: item.sourceUrl,
     size: item.size ?? "",
     color: item.color ?? "",
@@ -814,6 +855,7 @@ function normalizeDraft(draft: Draft) {
     priceNote: draft.priceNote.trim() || null,
     currency: "RUB",
     imageUrl: draft.imageUrl.trim() || null,
+    ...(draft.transparentImageUploaded ? { imageStyle: "cutout" as const, imageCrop: null } : {}),
     sourceUrl: draft.sourceUrl.trim(),
     size: draft.size.trim() || null,
     color: draft.color.trim() || null,

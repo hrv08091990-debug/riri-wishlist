@@ -17,11 +17,28 @@ export type ProductDraft = {
   imageUrl: string | null;
   sourceUrl: string;
   variant: string | null;
+  color?: string | null;
   warnings: string[];
 };
 
+/** The owner can still fill a card by hand when both WB sources are unavailable. */
+export class WildberriesImportError extends Error {}
+
 export async function safeFetchProduct(source: string): Promise<ProductDraft> {
   const original = validatePublicHttpsUrl(source);
+  const wbId = wildberriesProductId(original);
+  if (wbId !== null) {
+    try { return await fetchWildberriesCard(original, wbId); }
+    catch {
+      // The CDN volume map can change. Keep the product page as a fallback.
+      try { return await fetchProductPage(original); }
+      catch { throw new WildberriesImportError("Wildberries не открыл данные товара"); }
+    }
+  }
+  return fetchProductPage(original);
+}
+
+async function fetchProductPage(original: URL): Promise<ProductDraft> {
   let current = original;
   let response: Response | null = null;
 
@@ -49,6 +66,66 @@ export async function safeFetchProduct(source: string): Promise<ProductDraft> {
   const draft = extractProduct(body, original);
   if (!draft.title) throw new Error("Could not identify a product title");
   return draft;
+}
+
+function wildberriesProductId(url: URL): number | null {
+  if (!["wildberries.ru", "www.wildberries.ru", "m.wildberries.ru"].includes(url.hostname.toLowerCase())) return null;
+  const match = /^\/catalog\/([1-9]\d{0,12})\/detail\.aspx\/?$/iu.exec(url.pathname);
+  if (!match) return null;
+  const id = Number(match[1]);
+  return Number.isSafeInteger(id) ? id : null;
+}
+
+// WB's public CDN uses volume-based baskets. This bounded map is deliberately
+// conservative: an unknown future volume falls back to the product page.
+const WB_BASKET_VOLUME_CEILINGS = [
+  143, 287, 431, 719, 1007, 1061, 1115, 1169, 1313, 1601, 1655,
+  1919, 2045, 2189, 2405, 2621, 2837, 3053, 3269, 3484, 3701,
+  3917, 4133, 4349, 4565, 4877, 5143, 5500, 5813, 6125, 6435,
+  6749, 7061, 7373, 7685, 7997, 8309, 8740, 9173, 9603, 10373,
+  11141, 11336,
+] as const;
+
+function wildberriesBasket(id: number): number | null {
+  const volume = Math.floor(id / 100000);
+  const index = WB_BASKET_VOLUME_CEILINGS.findIndex(ceiling => volume <= ceiling);
+  return index < 0 ? null : index + 1;
+}
+
+async function fetchWildberriesCard(source: URL, id: number): Promise<ProductDraft> {
+  const basket = wildberriesBasket(id);
+  if (basket === null) throw new Error("Unknown Wildberries CDN volume");
+  const volume = Math.floor(id / 100000);
+  const part = Math.floor(id / 1000);
+  const prefix = `https://basket-${String(basket).padStart(2, "0")}.wbbasket.ru/vol${volume}/part${part}/${id}/`;
+  const response = await fetchWithTimeout(new URL(prefix + "info/ru/card.json"));
+  if (!response.ok) throw new Error(`Wildberries CDN returned HTTP ${response.status}`);
+  const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
+  if (!contentType.includes("json")) throw new Error("Wildberries CDN did not return JSON");
+  const length = Number(response.headers.get("content-length") ?? "0");
+  if (length > MAX_BODY_BYTES) throw new Error("Wildberries card is too large");
+  const raw = JSON.parse(await readLimitedText(response, MAX_BODY_BYTES)) as unknown;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Invalid Wildberries card");
+  const card = raw as Record<string, unknown>;
+  if (card.nm_id !== id || typeof card.imt_name !== "string") throw new Error("Wildberries card does not match the product link");
+  const title = cleanText(card.imt_name).slice(0, 240);
+  if (!title) throw new Error("Wildberries card has no product title");
+  const description = typeof card.description === "string" ? cleanText(card.description).slice(0, 2000) || null : null;
+  const brand = cleanText(stringValue(firstObject(card.selling)?.brand_name) ?? "").slice(0, 160) || null;
+  const options = objectList(card.options);
+  const colorOption = options.find(option => cleanText(stringValue(option.name) ?? "").toLowerCase() === "цвет");
+  const color = cleanText(stringValue(colorOption?.value) ?? "").slice(0, 160) || null;
+  const media = firstObject(card.media);
+  const hasPhoto = Number(media?.photo_count ?? 0) > 0;
+  return {
+    title, brand, description,
+    priceExact: null, currency: "", currencyConfirmed: false,
+    priceBasis: "unknown", regularPriceConfirmed: false,
+    currentPriceConfirmed: false, unitPriceConfirmed: false, priceNote: null,
+    imageUrl: hasPhoto ? prefix + "images/big/1.webp" : null,
+    sourceUrl: source.toString(), variant: null, color,
+    warnings: ["Проверьте размер и вариант перед публикацией", ...(!hasPhoto ? ["Изображение не найдено — добавьте его вручную"] : [])],
+  };
 }
 
 export function validatePublicHttpsUrl(value: string): URL {
