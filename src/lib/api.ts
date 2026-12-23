@@ -2,6 +2,7 @@ import { apiBaseUrl, configurationError, publicSupabaseKey } from "./supabase";
 import { isPrivatePreview } from "./assets";
 import { clearImageUrlCache } from "./image-identity";
 import { clearOwnerSession, getOwnerAuth, invalidateOwnerSession, saveOwnerSession } from "./owner-session";
+import { getJsonViaXhr, type XhrJsonResult } from "./xhr-json";
 
 const ACCESS_KEY = "riri-wishlist.guest-access.v1";
 const GUEST_KEY = "riri-wishlist.guest-identity.v1";
@@ -12,25 +13,31 @@ function writeStored(key: string, value: string): void {
 }
 export function clearGuestAccess(): void { clearImageUrlCache(); try { localStorage.removeItem(ACCESS_KEY); } catch { /* Already unavailable. */ } }
 
-export async function apiFetch(path: string, options: RequestInit = {}): Promise<Response> {
-  if (!path.startsWith("/api/")) throw new Error("Некорректный путь API.");
-  if (import.meta.env.DEV && isPrivatePreview()) return fetch(`/__private-preview__${path}`, { ...options, credentials: "omit", cache: "no-store" });
-  if (configurationError) throw new Error(configurationError);
+function requestAuth(path: string, extraHeaders?: HeadersInit) {
   const owner = getOwnerAuth();
   const loggingIn = path === "/api/owner/login";
-  // An expired owner must not fall through to a remembered guest token and see surprises.
-  if (!loggingIn && (owner.status === "locked" || (path.startsWith("/api/owner/") && owner.status !== "authenticated"))) {
-    return Response.json({ code: "OWNER_REQUIRED", message: "Введите пароль владелицы, чтобы продолжить." }, { status: 403 });
-  }
+  const locked = !loggingIn && (owner.status === "locked" || (path.startsWith("/api/owner/") && owner.status !== "authenticated"));
   const ownerToken = !loggingIn && owner.status === "authenticated" ? owner.token : null;
   const accessToken = loggingIn ? null : ownerToken || readStored(ACCESS_KEY);
   const identity = readStored(GUEST_KEY);
-  const headers = new Headers(options.headers);
+  const headers = new Headers(extraHeaders);
   headers.set("apikey", publicSupabaseKey);
   if (accessToken) headers.set("Authorization", `Bearer ${accessToken}`);
   else headers.delete("Authorization");
   if (identity && !ownerToken && !loggingIn) headers.set("X-Wishlist-Guest", identity);
   else headers.delete("X-Wishlist-Guest");
+  return { locked, loggingIn, ownerToken, headers };
+}
+
+export async function apiFetch(path: string, options: RequestInit = {}): Promise<Response> {
+  if (!path.startsWith("/api/")) throw new Error("Некорректный путь API.");
+  if (import.meta.env.DEV && isPrivatePreview()) return fetch(`/__private-preview__${path}`, { ...options, credentials: "omit", cache: "no-store" });
+  if (configurationError) throw new Error(configurationError);
+  const { locked, loggingIn, ownerToken, headers } = requestAuth(path, options.headers);
+  // An expired owner must not fall through to a remembered guest token and see surprises.
+  if (locked) {
+    return Response.json({ code: "OWNER_REQUIRED", message: "Введите пароль владелицы, чтобы продолжить." }, { status: 403 });
+  }
   const response = await fetch(`${apiBaseUrl}${path}`, { ...options, headers, credentials: "omit", cache: "no-store" });
   if (ownerToken && (response.status === 401 || response.status === 403)) {
     const body = await response.clone().json().catch(() => ({})) as { error?: string; code?: string };
@@ -44,6 +51,22 @@ export async function apiFetch(path: string, options: RequestInit = {}): Promise
   }
   if (!ownerToken && !loggingIn && response.status === 401 && path !== "/api/access") clearGuestAccess();
   return response;
+}
+
+/** Use only when the successful fetch response body stalls in the browser. */
+export async function apiGetItemsViaXhr<T>(signal: AbortSignal, timeoutMs = 12_000): Promise<XhrJsonResult<T>> {
+  if (import.meta.env.DEV && isPrivatePreview()) {
+    return getJsonViaXhr<T>(`/__private-preview__/api/items?retry=${Date.now()}`, new Headers(), signal, timeoutMs);
+  }
+  if (configurationError) throw new Error(configurationError);
+  const { locked, ownerToken, headers } = requestAuth("/api/items");
+  if (locked) return { status: 403, payload: null };
+  // The nonce bypasses an intermediary cache; access tokens never enter the URL.
+  const url = `${apiBaseUrl}/api/items?retry=${Date.now()}`;
+  const result = await getJsonViaXhr<T>(url, headers, signal, timeoutMs);
+  if (ownerToken && (result.status === 401 || result.status === 403)) invalidateOwnerSession(ownerToken);
+  if (!ownerToken && result.status === 401) clearGuestAccess();
+  return result;
 }
 
 export async function signInOwner(password: string): Promise<void> {

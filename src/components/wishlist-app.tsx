@@ -9,7 +9,7 @@ import {
   useState,
 } from "react";
 import { ViewportLayer } from "@/components/viewport-layer";
-import { apiFetch } from "@/lib/api";
+import { apiFetch, apiGetItemsViaXhr } from "@/lib/api";
 import { assetUrl } from "@/lib/assets";
 import { clearImageUrlCache, rememberSignedImageUrls, reusableSignedImageUrl } from "@/lib/image-identity";
 import { readCompleteJson } from "@/lib/read-complete-json";
@@ -32,6 +32,17 @@ type ReservationResult = {
 };
 
 const COLLECTION_TIMEOUT_MS = 20_000;
+const BODY_TIMEOUT_MS = 8_000;
+const XHR_TIMEOUT_MS = 12_000;
+type CatalogPayload = { items?: WishItem[]; ownerPrivacy?: boolean; composition?: unknown } & ApiError;
+
+function withDeadline<T>(task: Promise<T>, timeoutMs: number, message: string, onTimeout: () => void): Promise<T> {
+  let timer: number;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = window.setTimeout(() => { reject(new Error(message)); onTimeout(); }, timeoutMs);
+  });
+  return Promise.race([task, deadline]).finally(() => window.clearTimeout(timer));
+}
 
 async function readJson<T>(response: Response): Promise<T & ApiError> {
   try {
@@ -58,22 +69,17 @@ export function WishlistApp() {
     const controller = new AbortController();
     activeRequest.current = controller;
     if (!silent) { setNotice(""); setLoading(true); }
-    let timedOut = false;
-    let phase: "headers" | "body" = "headers";
-    const timeoutMessage = () => phase === "headers"
-      ? "Не удалось получить ответ для коллекции за 20 секунд. Попробуйте ещё раз."
-      : "Ответ пришёл, но список не удалось прочитать за 20 секунд. Попробуйте ещё раз.";
-    let timeoutId: number | undefined;
-    const deadline = new Promise<never>((_, reject) => {
-      timeoutId = window.setTimeout(() => {
-        timedOut = true;
-        reject(new Error(timeoutMessage()));
-        controller.abort();
-      }, COLLECTION_TIMEOUT_MS);
-    });
+    const fetchController = new AbortController();
+    const abortFetch = () => fetchController.abort();
+    controller.signal.addEventListener("abort", abortFetch, { once: true });
+    const startedAt = Date.now();
     try {
-      const response = await Promise.race([apiFetch("/api/items", { signal: controller.signal }), deadline]);
-      if (timedOut) throw new Error(timeoutMessage());
+      const response = await withDeadline(
+        apiFetch("/api/items", { signal: fetchController.signal }),
+        COLLECTION_TIMEOUT_MS,
+        "Не удалось получить ответ для коллекции за 20 секунд. Попробуйте ещё раз.",
+        abortFetch,
+      );
       if (controller.signal.aborted) return;
       if (response.status === 401 || response.status === 403) {
         clearImageUrlCache();
@@ -82,11 +88,37 @@ export function WishlistApp() {
         setComposition(null);
         return;
       }
-      phase = "body";
-      const payload = await Promise.race([readCompleteJson<{ items?: WishItem[]; ownerPrivacy?: boolean; composition?: unknown } & ApiError>(response), deadline]);
-      if (timedOut) throw new Error(timeoutMessage());
+      if (response.status >= 500) throw new Error(`Сервис временно недоступен (${response.status}). Попробуйте позже.`);
+      let status = response.status;
+      let payload: CatalogPayload | null;
+      let bodyTimedOut = false;
+      try {
+        const remaining = Math.max(1, COLLECTION_TIMEOUT_MS - (Date.now() - startedAt));
+        payload = await withDeadline(
+          readCompleteJson<CatalogPayload>(response),
+          Math.min(BODY_TIMEOUT_MS, remaining),
+          "Ответ пришёл, но список не удалось прочитать. Попробуйте ещё раз.",
+          () => { bodyTimedOut = true; abortFetch(); },
+        );
+      } catch (error) {
+        if (!bodyTimedOut || controller.signal.aborted || !response.ok) throw error;
+        const remaining = COLLECTION_TIMEOUT_MS - (Date.now() - startedAt);
+        if (remaining <= 0) throw error;
+        const fallback = await apiGetItemsViaXhr<CatalogPayload>(controller.signal, Math.min(XHR_TIMEOUT_MS, remaining));
+        status = fallback.status;
+        payload = fallback.payload;
+      }
       if (controller.signal.aborted) return;
-      if (!response.ok) throw new Error(payload.message || payload.error || "Не удалось загрузить коллекцию");
+      if (status === 401 || status === 403) {
+        clearImageUrlCache();
+        setAccessRequired(true);
+        setItems([]);
+        setComposition(null);
+        return;
+      }
+      if (status >= 500) throw new Error(`Сервис временно недоступен (${status}). Попробуйте позже.`);
+      if (!payload) throw new Error("Не удалось прочитать ответ сервера. Попробуйте ещё раз.");
+      if (status < 200 || status >= 300) throw new Error(payload.message || payload.error || `Не удалось загрузить коллекцию (${status}).`);
       if (!Array.isArray(payload.items)) throw new Error("Коллекция пришла не полностью. Попробуйте загрузить её ещё раз.");
       const incomingItems = rememberSignedImageUrls(payload.items);
       setItems(previous => {
@@ -101,12 +133,12 @@ export function WishlistApp() {
       setComposition(parseComposition(payload.composition));
       setAccessRequired(false);
     } catch (error) {
-      if ((!controller.signal.aborted || timedOut) && !silent) setNotice(error instanceof Error ? error.message : "Не удалось загрузить коллекцию");
+      if (!controller.signal.aborted && !silent) setNotice(error instanceof Error ? error.message : "Не удалось загрузить коллекцию");
     } finally {
-      if (timeoutId !== undefined) window.clearTimeout(timeoutId);
+      controller.signal.removeEventListener("abort", abortFetch);
       if (activeRequest.current === controller) {
         activeRequest.current = null;
-        if (!controller.signal.aborted || timedOut) setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       }
     }
   }, []);
