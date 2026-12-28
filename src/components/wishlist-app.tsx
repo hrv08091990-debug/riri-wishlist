@@ -10,6 +10,8 @@ import {
 } from "react";
 import { ViewportLayer } from "@/components/viewport-layer";
 import { apiFetch, apiGetItemsViaXhr } from "@/lib/api";
+import { configurationError } from "@/lib/supabase";
+import { CatalogAccessError, CatalogHttpError, retryCatalog, shouldRetryCatalog } from "@/lib/catalog-retry";
 import { assetUrl } from "@/lib/assets";
 import { clearImageUrlCache, rememberSignedImageUrls, reusableSignedImageUrl } from "@/lib/image-identity";
 import { readCompleteJson } from "@/lib/read-complete-json";
@@ -32,10 +34,11 @@ type ReservationResult = {
   emailDelivery?: "sent" | "not_configured" | "failed";
 };
 
-const COLLECTION_TIMEOUT_MS = 20_000;
+const COLLECTION_TIMEOUT_MS = 14_000;
 const HEADER_TIMEOUT_MS = 8_000;
 const BODY_TIMEOUT_MS = 8_000;
-const XHR_TIMEOUT_MS = 12_000;
+const XHR_TIMEOUT_MS = 7_000;
+const RETRY_DELAYS_MS = [350, 900] as const;
 type CatalogPayload = { items?: WishItem[]; ownerPrivacy?: boolean; composition?: unknown } & ApiError;
 
 async function readJson<T>(response: Response): Promise<T & ApiError> {
@@ -63,80 +66,92 @@ export function WishlistApp() {
     const controller = new AbortController();
     activeRequest.current = controller;
     if (!silent) { setNotice(""); setLoading(true); }
-    const fetchController = new AbortController();
-    const abortFetch = () => fetchController.abort();
-    controller.signal.addEventListener("abort", abortFetch, { once: true });
-    const startedAt = Date.now();
     try {
-      const headers = await catalogHeadersOrXhr<CatalogPayload>({
-        response: apiFetch("/api/items", { signal: fetchController.signal }),
-        fallback: timeoutMs => apiGetItemsViaXhr<CatalogPayload>(controller.signal, timeoutMs),
-        abortResponse: abortFetch,
-        signal: controller.signal,
-        startedAt,
-        totalTimeoutMs: COLLECTION_TIMEOUT_MS,
-        headerTimeoutMs: HEADER_TIMEOUT_MS,
-        fallbackTimeoutMs: XHR_TIMEOUT_MS,
-        timeoutMessage: "Не удалось получить ответ для коллекции. Попробуйте ещё раз.",
-      });
-      if (controller.signal.aborted) return;
-      let status: number;
-      let payload: CatalogPayload | null = null;
-      if (headers.kind === "xhr") {
-        status = headers.status;
-        payload = headers.payload;
-      } else {
-        const response = headers.response;
-        status = response.status;
-        if (status !== 401 && status !== 403) {
-          if (status >= 500) throw new Error(`Сервис временно недоступен (${status}). Попробуйте позже.`);
-          let bodyTimedOut = false;
-          try {
-            const remaining = Math.max(1, COLLECTION_TIMEOUT_MS - (Date.now() - startedAt));
-            payload = await withDeadline(
-              readCompleteJson<CatalogPayload>(response),
-              Math.min(BODY_TIMEOUT_MS, remaining),
-              "Ответ пришёл, но список не удалось прочитать. Попробуйте ещё раз.",
-              () => { bodyTimedOut = true; abortFetch(); },
-            );
-          } catch (error) {
-            if (!bodyTimedOut || controller.signal.aborted || !response.ok) throw error;
-            const remaining = COLLECTION_TIMEOUT_MS - (Date.now() - startedAt);
-            if (remaining <= 0) throw error;
-            const fallback = await apiGetItemsViaXhr<CatalogPayload>(controller.signal, Math.min(XHR_TIMEOUT_MS, remaining));
-            status = fallback.status;
-            payload = fallback.payload;
+      await retryCatalog(async attempt => {
+        if (controller.signal.aborted) return;
+        const fetchController = new AbortController();
+        const abortFetch = () => fetchController.abort();
+        controller.signal.addEventListener("abort", abortFetch, { once: true });
+        const startedAt = Date.now();
+        try {
+          const headers = await catalogHeadersOrXhr<CatalogPayload>({
+            response: apiFetch(attempt === 0 ? "/api/items" : `/api/items?retry=${Date.now()}-${attempt}`, { signal: fetchController.signal }),
+            fallback: timeoutMs => apiGetItemsViaXhr<CatalogPayload>(controller.signal, timeoutMs),
+            abortResponse: abortFetch,
+            signal: controller.signal,
+            startedAt,
+            totalTimeoutMs: COLLECTION_TIMEOUT_MS,
+            headerTimeoutMs: HEADER_TIMEOUT_MS,
+            fallbackTimeoutMs: XHR_TIMEOUT_MS,
+            timeoutMessage: "Не удалось получить ответ для коллекции. Попробуйте ещё раз.",
+          });
+          if (controller.signal.aborted) return;
+          let status: number;
+          let payload: CatalogPayload | null = null;
+          if (headers.kind === "xhr") {
+            status = headers.status;
+            payload = headers.payload;
+          } else {
+            const response = headers.response;
+            status = response.status;
+            if (status !== 401 && status !== 403) {
+              if (status >= 500) throw new Error(`Сервис временно недоступен (${status}). Попробуйте позже.`);
+              let bodyTimedOut = false;
+              try {
+                const remaining = Math.max(1, COLLECTION_TIMEOUT_MS - (Date.now() - startedAt));
+                payload = await withDeadline(
+                  readCompleteJson<CatalogPayload>(response),
+                  Math.min(BODY_TIMEOUT_MS, remaining),
+                  "Ответ пришёл, но список не удалось прочитать. Попробуйте ещё раз.",
+                  () => { bodyTimedOut = true; abortFetch(); },
+                );
+              } catch (error) {
+                if (!bodyTimedOut || controller.signal.aborted || !response.ok) throw error;
+                const remaining = COLLECTION_TIMEOUT_MS - (Date.now() - startedAt);
+                if (remaining <= 0) throw error;
+                const fallback = await apiGetItemsViaXhr<CatalogPayload>(controller.signal, Math.min(XHR_TIMEOUT_MS, remaining));
+                status = fallback.status;
+                payload = fallback.payload;
+              }
+            }
           }
+          if (controller.signal.aborted) return;
+          if (status === 401 || status === 403) {
+            throw new CatalogAccessError("Access required.");
+          }
+          if (status >= 500) throw new Error(`Сервис временно недоступен (${status}). Попробуйте позже.`);
+          if (!payload) throw new Error("Не удалось прочитать ответ сервера. Попробуйте ещё раз.");
+          if (status < 200 || status >= 300) throw new CatalogHttpError(payload.message || payload.error || `Не удалось загрузить коллекцию (${status}).`);
+          if (!Array.isArray(payload.items)) throw new Error("Коллекция пришла не полностью. Попробуйте загрузить её ещё раз.");
+          const incomingItems = rememberSignedImageUrls(payload.items);
+          setItems(previous => {
+            const byId = new Map(previous.map(item => [item.id, item]));
+            return incomingItems.map(item => {
+              const current = byId.get(item.id);
+              if (!current || current.updatedAt !== item.updatedAt) return item;
+              return { ...item, imageUrl: reusableSignedImageUrl(current.imageUrl, item.imageUrl) };
+            });
+          });
+          setOwnerPrivacy(payload.ownerPrivacy === true);
+          setComposition(parseComposition(payload.composition));
+          setAccessRequired(false);
+          return;
+        } finally {
+          controller.signal.removeEventListener("abort", abortFetch);
+          abortFetch();
         }
-      }
-      if (controller.signal.aborted) return;
-      if (status === 401 || status === 403) {
+      }, controller.signal, RETRY_DELAYS_MS, error =>
+        shouldRetryCatalog(error) && !(error instanceof Error && configurationError && error.message === configurationError));
+    } catch (error) {
+      if (!controller.signal.aborted && error instanceof CatalogAccessError) {
         clearImageUrlCache();
         setAccessRequired(true);
         setItems([]);
         setComposition(null);
-        return;
+      } else if (!controller.signal.aborted && !silent) {
+        setNotice(error instanceof Error ? error.message : "Не удалось загрузить коллекцию");
       }
-      if (status >= 500) throw new Error(`Сервис временно недоступен (${status}). Попробуйте позже.`);
-      if (!payload) throw new Error("Не удалось прочитать ответ сервера. Попробуйте ещё раз.");
-      if (status < 200 || status >= 300) throw new Error(payload.message || payload.error || `Не удалось загрузить коллекцию (${status}).`);
-      if (!Array.isArray(payload.items)) throw new Error("Коллекция пришла не полностью. Попробуйте загрузить её ещё раз.");
-      const incomingItems = rememberSignedImageUrls(payload.items);
-      setItems(previous => {
-        const byId = new Map(previous.map(item => [item.id, item]));
-        return incomingItems.map(item => {
-          const current = byId.get(item.id);
-          if (!current || current.updatedAt !== item.updatedAt) return item;
-          return { ...item, imageUrl: reusableSignedImageUrl(current.imageUrl, item.imageUrl) };
-        });
-      });
-      setOwnerPrivacy(payload.ownerPrivacy === true);
-      setComposition(parseComposition(payload.composition));
-      setAccessRequired(false);
-    } catch (error) {
-      if (!controller.signal.aborted && !silent) setNotice(error instanceof Error ? error.message : "Не удалось загрузить коллекцию");
     } finally {
-      controller.signal.removeEventListener("abort", abortFetch);
       if (activeRequest.current === controller) {
         activeRequest.current = null;
         if (!controller.signal.aborted) setLoading(false);
@@ -152,7 +167,7 @@ export function WishlistApp() {
   useEffect(() => {
     if (loading || accessRequired) return;
     const refreshVisible = () => {
-      if (document.visibilityState !== "visible" || Date.now() - lastPassiveRefresh.current < 5000) return;
+      if (activeRequest.current || document.visibilityState !== "visible" || Date.now() - lastPassiveRefresh.current < 5000) return;
       lastPassiveRefresh.current = Date.now();
       void loadItems(true);
     };

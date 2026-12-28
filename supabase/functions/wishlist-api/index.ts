@@ -37,7 +37,7 @@ function cors(request: Request, env: RuntimeEnv): Headers {
     "Cache-Control": "private, no-store, max-age=0", Pragma: "no-cache", "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer", "X-Robots-Tag": "noindex, nofollow, noarchive", Vary: "Origin",
     "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
-    "Access-Control-Allow-Headers": "Authorization, apikey, X-Wishlist-Guest, X-Wishlist-Maintenance, Content-Type",
+    "Access-Control-Allow-Headers": "Authorization, apikey, X-Wishlist-Guest, X-Wishlist-Maintenance, Content-Type, Cache-Control, Pragma",
     "Access-Control-Max-Age": "600",
   });
   if (origin) headers.set("Access-Control-Allow-Origin", origin);

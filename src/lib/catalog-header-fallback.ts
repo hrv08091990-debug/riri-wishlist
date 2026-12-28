@@ -24,7 +24,7 @@ export type CatalogHeaders<T> =
   | { kind: "fetch"; response: Response }
   | ({ kind: "xhr" } & XhrJsonResult<T>);
 
-/** Use XHR only if Fetch does not expose response headers in time. */
+/** Use XHR if Fetch headers stall or Fetch fails before exposing headers. */
 export async function catalogHeadersOrXhr<T>(options: HeaderOptions<T>): Promise<CatalogHeaders<T>> {
   let headerTimedOut = false;
   try {
@@ -37,7 +37,10 @@ export async function catalogHeadersOrXhr<T>(options: HeaderOptions<T>): Promise
     );
     return { kind: "fetch", response };
   } catch (error) {
-    if (!headerTimedOut || options.signal.aborted) throw error;
+    // A rejected Fetch can be browser-specific even when XHR can read the same
+    // endpoint. Only TypeError represents this early network failure here;
+    // never replay an explicit abort, configuration failure, or HTTP response.
+    if ((!headerTimedOut && !(error instanceof TypeError)) || options.signal.aborted) throw error;
     const remaining = options.totalTimeoutMs - (Date.now() - options.startedAt);
     if (remaining <= 0) throw error;
     const result = await options.fallback(Math.min(options.fallbackTimeoutMs, remaining));

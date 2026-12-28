@@ -45,7 +45,23 @@ test("switches to XHR when Fetch headers stall, with only the remaining time", a
   assert.ok(fallbackTimeout > 0 && fallbackTimeout < 500);
 });
 
-test("does not retry HTTP errors or early Fetch failures", async () => {
+test("switches to XHR after an early Fetch network TypeError", async () => {
+  let fallbackCalls = 0;
+  let fallbackTimeout = 0;
+  const result = await catalogHeadersOrXhr(options({
+    response: Promise.reject(new TypeError("Network failure")),
+    fallback: async timeoutMs => {
+      fallbackCalls++;
+      fallbackTimeout = timeoutMs;
+      return { status: 200, payload: { items: [{ id: "wish-1" }] } };
+    },
+  }));
+  assert.deepEqual(result, { kind: "xhr", status: 200, payload: { items: [{ id: "wish-1" }] } });
+  assert.equal(fallbackCalls, 1);
+  assert.ok(fallbackTimeout > 0 && fallbackTimeout <= 100);
+});
+
+test("does not use XHR for HTTP errors, aborts, or configuration errors", async () => {
   for (const status of [401, 403, 503]) {
     const response = new Response(null, { status });
     const result = await catalogHeadersOrXhr(options({
@@ -55,10 +71,28 @@ test("does not retry HTTP errors or early Fetch failures", async () => {
     assert.equal(result.kind, "fetch");
     assert.equal(result.response.status, status);
   }
-  await assert.rejects(catalogHeadersOrXhr(options({
-    response: Promise.reject(new TypeError("Network failure")),
-    fallback: async () => { throw new Error("Fallback must not run"); },
-  })), /Network failure/);
+  for (const error of [new DOMException("Cancelled", "AbortError"), new Error("Invalid API configuration")]) {
+    await assert.rejects(catalogHeadersOrXhr(options({
+      response: Promise.reject(error),
+      fallback: async () => { throw new Error("Fallback must not run"); },
+    })), error);
+  }
+});
+
+test("cancellation prevents XHR after an early Fetch TypeError", async () => {
+  const controller = new AbortController();
+  let fallbackCalls = 0;
+  const response = new Promise((_, reject) => {
+    controller.signal.addEventListener("abort", () => reject(new TypeError("Fetch stopped")), { once: true });
+  });
+  const pending = catalogHeadersOrXhr(options({
+    response,
+    signal: controller.signal,
+    fallback: async () => { fallbackCalls++; return { status: 200, payload: { items: [] } }; },
+  }));
+  controller.abort();
+  await assert.rejects(pending, /Fetch stopped/);
+  assert.equal(fallbackCalls, 0);
 });
 
 test("does not start XHR after the request was cancelled", async () => {

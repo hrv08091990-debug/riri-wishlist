@@ -38,7 +38,10 @@ export async function apiFetch(path: string, options: RequestInit = {}): Promise
   if (locked) {
     return Response.json({ code: "OWNER_REQUIRED", message: "Введите пароль владелицы, чтобы продолжить." }, { status: 403 });
   }
-  const response = await fetch(`${apiBaseUrl}${path}`, { ...options, headers, credentials: "omit", cache: "no-store" });
+  // The API already responds with private, no-store. Forcing a request-side
+  // no-store directive can add a non-safelisted header and an extra CORS
+  // preflight in some browsers, so leave cache policy to the server.
+  const response = await fetch(`${apiBaseUrl}${path}`, { ...options, headers, credentials: "omit" });
   if (ownerToken && (response.status === 401 || response.status === 403)) {
     const body = await response.clone().json().catch(() => ({})) as { error?: string; code?: string };
     if (body.error === "OWNER_REQUIRED" || body.code === "OWNER_REQUIRED" || response.status === 401) invalidateOwnerSession(ownerToken);

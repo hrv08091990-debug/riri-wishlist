@@ -94,6 +94,21 @@ test("CORS fails closed before touching data", async () => {
   assert.equal(response.headers.has("Access-Control-Allow-Origin"), false);
   assert.equal(state.tables.length, 0); assert.equal(state.signedImages, 0);
 });
+test("preflight allows browser cache directives without widening the allowed origin", async () => {
+  const response = await handleRequest(request("/api/items", "OPTIONS", {
+    "Access-Control-Request-Method": "GET",
+    "Access-Control-Request-Headers": "apikey,authorization,cache-control,pragma,x-wishlist-guest",
+  }), env);
+  assert.equal(response.status, 204);
+  assert.equal(response.headers.get("Access-Control-Allow-Origin"), "https://example.github.io");
+  assert.equal(response.headers.has("Access-Control-Allow-Credentials"), false);
+  const allowed = new Set((response.headers.get("Access-Control-Allow-Headers") ?? "").split(",").map(value => value.trim().toLowerCase()));
+  for (const header of ["apikey", "authorization", "cache-control", "pragma", "x-wishlist-guest"]) assert.equal(allowed.has(header), true);
+
+  const rejected = await handleRequest(request("/api/items", "OPTIONS", { Origin: "https://unapproved.example" }), env);
+  assert.equal(rejected.status, 403);
+  assert.equal(rejected.headers.has("Access-Control-Allow-Origin"), false);
+});
 test("anonymous access and spoofed owner headers reveal nothing", async () => {
   const { db, state } = fakeDb();
   assert.equal((await handleRequest(request("/api/items"), env, db)).status, 401);

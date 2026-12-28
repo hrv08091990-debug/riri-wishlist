@@ -58,6 +58,11 @@ export function WishCard({ item, index, slot, ownerPrivacy, onReserve, onChanged
   const imageZoom = 1;
   const imageCrop = validImageCrop(item.imageCrop);
   const basketBuyUrl = sharedWildberriesBasketUrl(item.sourceUrl);
+  // `index` is the item's position within its rubric, not within a scene.
+  // The editor snapshots every image, including those below the viewport.
+  // Only public artwork can be deferred until it nears the viewport.
+  const imageLoading = editor || index < 3 ? "eager" : "lazy";
+  const imagePriority = index < 3 ? "high" : "auto";
   const cropStyle = imageCrop ? { "--cutout-aspect": imageCrop.width / imageCrop.height * sourceAspect } as CSSProperties : undefined;
   const imagePlacement: CSSProperties | undefined = placement ? { position: "absolute", left: placement.image.x, top: placement.image.y, width: placement.image.width, height: placement.image.height, transform: `translate(-50%, -50%) rotate(${placement.image.rotation}deg)`, transformOrigin: "50% 50%", zIndex: placement.image.z, "--free-image-height": `${placement.image.height}px` } as CSSProperties : undefined;
   const separateControls = Boolean(placement?.button);
@@ -87,7 +92,7 @@ export function WishCard({ item, index, slot, ownerPrivacy, onReserve, onChanged
         <path d="M-8 157C9 199 58 230 114 236S232 223 274 176S315 99 278 60S164 6 99 33S16 104 25 153" />
         <path d="M-1 178C48 239 138 250 210 219S308 136 292 88" />
       </svg>
-      {item.imageUrl ? treatment === "cutout" ? imageCrop ? <span className="wish-card__cutout" style={cropStyle}><img src={item.imageUrl} alt={item.title} loading="eager" decoding="async" fetchPriority={index < 3 ? "high" : "auto"} referrerPolicy="no-referrer" style={{ width: `${100 / imageCrop.width}%`, height: `${100 / imageCrop.height}%`, left: `${-100 * imageCrop.x / imageCrop.width}%`, top: `${-100 * imageCrop.y / imageCrop.height}%` }} onLoad={event => { const image = event.currentTarget; if (image.naturalHeight > 0) setSourceAspect(image.naturalWidth / image.naturalHeight); }} /></span> : <img src={item.imageUrl} alt={item.title} loading="eager" decoding="async" fetchPriority={index < 3 ? "high" : "auto"} referrerPolicy="no-referrer" /> : <span className="wish-card__crop"><img src={item.imageUrl} alt={item.title} loading="eager" decoding="async" fetchPriority={index < 3 ? "high" : "auto"} referrerPolicy="no-referrer" style={{ objectPosition: item.imagePosition || "50% 50%", transform: "scale(" + imageZoom + ")" }} /></span> : <div className="wish-card__fallback" aria-hidden="true"><span>✧</span></div>}
+      {item.imageUrl ? treatment === "cutout" ? imageCrop ? <span className="wish-card__cutout" style={cropStyle}><img src={item.imageUrl} alt={item.title} loading={imageLoading} decoding="async" fetchPriority={imagePriority} referrerPolicy="no-referrer" style={{ width: `${100 / imageCrop.width}%`, height: `${100 / imageCrop.height}%`, left: `${-100 * imageCrop.x / imageCrop.width}%`, top: `${-100 * imageCrop.y / imageCrop.height}%` }} onLoad={event => { const image = event.currentTarget; if (image.naturalHeight > 0) setSourceAspect(image.naturalWidth / image.naturalHeight); }} /></span> : <img src={item.imageUrl} alt={item.title} loading={imageLoading} decoding="async" fetchPriority={imagePriority} referrerPolicy="no-referrer" /> : <span className="wish-card__crop"><img src={item.imageUrl} alt={item.title} loading={imageLoading} decoding="async" fetchPriority={imagePriority} referrerPolicy="no-referrer" style={{ objectPosition: item.imagePosition || "50% 50%", transform: "scale(" + imageZoom + ")" }} /></span> : <div className="wish-card__fallback" aria-hidden="true"><span>✧</span></div>}
       <span className="wish-card__shade" aria-hidden="true" />
       {closed && <p className="wish-card__state">{state === "purchased" ? "Уже куплено" : "Уже выбрано"}</p>}
     </a>
