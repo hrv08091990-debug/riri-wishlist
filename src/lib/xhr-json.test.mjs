@@ -84,6 +84,28 @@ test("waits for complete JSON when progress arrives in parts", async () => {
   assert.deepEqual(await pending, { status: 200, payload: { items: [{ id: "wish-1" }] } });
 });
 
+test("parses a completed response when readyState 4 arrives without load", async () => {
+  const xhr = new FakeXhr();
+  const pending = request(xhr);
+  xhr.status = 200;
+  xhr.readyState = 4;
+  xhr.responseText = '{"items":[{"id":"wish-1"}]}';
+  xhr.onreadystatechange();
+  assert.deepEqual(await pending, { status: 200, payload: { items: [{ id: "wish-1" }] } });
+  assert.equal(xhr.aborted, true);
+});
+
+test("rejects an incomplete final response without relying on load", async () => {
+  const xhr = new FakeXhr();
+  const pending = request(xhr);
+  xhr.status = 200;
+  xhr.readyState = 4;
+  xhr.responseText = '{"items":';
+  xhr.onreadystatechange();
+  await assert.rejects(pending, SyntaxError);
+  assert.equal(xhr.aborted, true);
+});
+
 test("returns access loss or server failure at headers without waiting for a body", async () => {
   for (const status of [401, 403, 503]) {
     const xhr = new FakeXhr();

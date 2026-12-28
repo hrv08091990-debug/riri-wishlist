@@ -952,6 +952,13 @@ img {
   max-width: 42ch;
 }
 
+.empty-collection__version {
+  color: rgb(241 231 216 / 45%);
+  font-size: .68rem;
+  letter-spacing: .04em;
+  margin-top: 1.5rem;
+}
+
 .site-footer {
   align-items: center;
   border-top: 1px solid var(--line);

@@ -71,6 +71,9 @@ export function getJsonViaXhr<T>(
       if (xhr.readyState >= 2 && (xhr.status === 401 || xhr.status === 403 || xhr.status >= 500)) {
         finish({ status: xhr.status, payload: null });
       } else if (xhr.readyState === 3) inspect(false);
+      // Some browsers finish the response without dispatching a separate load
+      // event (or another progress event containing the final bytes).
+      else if (xhr.readyState === 4) inspect(true);
     };
     xhr.onprogress = () => inspect(false);
     xhr.onload = () => inspect(true);

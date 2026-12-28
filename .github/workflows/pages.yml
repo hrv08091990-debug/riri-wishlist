@@ -21,6 +21,7 @@ jobs:
       VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
       VITE_SUPABASE_PUBLISHABLE_KEY: ${{ vars.VITE_SUPABASE_PUBLISHABLE_KEY }}
       VITE_WISHLIST_API_URL: ${{ vars.VITE_WISHLIST_API_URL }}
+      VITE_BUILD_ID: ${{ github.sha }}
     steps:
       - name: Check out source
         uses: actions/checkout@v4
