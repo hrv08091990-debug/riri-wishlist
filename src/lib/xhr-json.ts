@@ -1,6 +1,7 @@
 export const MAX_CATALOG_JSON_BYTES = 1_000_000;
 
 export type XhrJsonResult<T> = { status: number; payload: T | null };
+export type XhrTransport = { method: "GET" | "POST"; body?: string; timeoutMessage?: string };
 
 /** Read a single JSON response without depending on the XHR load event. */
 export function getJsonViaXhr<T>(
@@ -9,6 +10,7 @@ export function getJsonViaXhr<T>(
   signal: AbortSignal,
   timeoutMs: number,
   xhrFactory: () => XMLHttpRequest = () => new XMLHttpRequest(),
+  transport: XhrTransport = { method: "GET" },
 ): Promise<XhrJsonResult<T>> {
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1) throw new RangeError("Invalid XHR timeout.");
 
@@ -73,19 +75,20 @@ export function getJsonViaXhr<T>(
     xhr.onprogress = () => inspect(false);
     xhr.onload = () => inspect(true);
     xhr.onerror = () => fail(new Error("Не удалось получить ответ от сервера."));
-    xhr.ontimeout = () => fail(new Error(`Запасная загрузка не завершилась за ${Math.ceil(timeoutMs / 1000)} секунд.`));
+    xhr.ontimeout = () => fail(new Error(transport.timeoutMessage ?? `Запасная загрузка не завершилась за ${Math.ceil(timeoutMs / 1000)} секунд.`));
     xhr.onabort = () => fail(new DOMException("Request cancelled.", "AbortError"));
 
     try {
-      xhr.open("GET", url, true);
+      xhr.open(transport.method, url, true);
       xhr.responseType = "text";
       xhr.withCredentials = false;
       xhr.timeout = timeoutMs;
       headers.forEach((value, name) => xhr.setRequestHeader(name, value));
       signal.addEventListener("abort", onSignalAbort, { once: true });
       if (signal.aborted) { onSignalAbort(); return; }
-      watchdog = setTimeout(() => fail(new Error("Резервная загрузка списка превысила лимит времени.")), timeoutMs);
-      xhr.send();
+      watchdog = setTimeout(() => fail(new Error(transport.timeoutMessage ?? "Резервная загрузка списка превысила лимит времени.")), timeoutMs);
+      if (transport.method === "GET") xhr.send();
+      else xhr.send(transport.body);
     } catch (error) { fail(error instanceof Error ? error : new Error("Не удалось начать загрузку.")); }
   });
 }

@@ -297,14 +297,14 @@ function resultError(result: Row): void {
   if (code === "ITEM_CHANGED") throw new ApiError(409, code, "Позиция уже изменилась. Обновите страницу");
   throw new ApiError(400, code, "Некорректные данные");
 }
-async function identity(request: Request, env: RuntimeEnv): Promise<string | null> {
-  const payload = await verifyToken(request.headers.get("X-Wishlist-Guest") ?? "", required(env, "WISHLIST_SESSION_SECRET"));
+async function identity(token: string | null, env: RuntimeEnv): Promise<string | null> {
+  const payload = await verifyToken(token ?? "", required(env, "WISHLIST_SESSION_SECRET"));
   if (payload?.v !== 1 || payload.purpose !== "guest" || payload.aud !== AUDIENCE || typeof payload.guestId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u.test(payload.guestId)) return null;
   return payload.guestId;
 }
-async function context(request: Request, env: RuntimeEnv, db: Db): Promise<Context> {
-  const bearer = request.headers.get("Authorization")?.replace(/^Bearer\s+/iu, "") ?? "";
-  const guestId = await identity(request, env);
+async function context(request: Request, env: RuntimeEnv, db: Db, credentials?: { accessToken: string; guestToken: string | null }): Promise<Context> {
+  const bearer = credentials ? credentials.accessToken : request.headers.get("Authorization")?.replace(/^Bearer\s+/iu, "") ?? "";
+  const guestId = await identity(credentials ? credentials.guestToken : request.headers.get("X-Wishlist-Guest"), env);
   if (!bearer || bearer.length > 16384) return { owner: null, access: false, guestId };
   const ownToken = await verifyToken(bearer, required(env, "WISHLIST_SESSION_SECRET"));
   if (ownToken?.v === 1 && ownToken.purpose === "access" && ownToken.aud === AUDIENCE) {
@@ -388,6 +388,7 @@ async function listItems(db: Db, ctx: Context, ownerList = false): Promise<Row[]
 }
 async function access(request: Request, env: RuntimeEnv, db: Db): Promise<Row> {
   const input = await body(request), code = string(input.code, 160, true)!;
+  const incomingGuestToken = input.guestToken === undefined ? request.headers.get("X-Wishlist-Guest") : string(input.guestToken, 16384);
   const window = Math.floor(now() / 900) * 900;
   const ip = request.headers.get("x-forwarded-for")?.split(",")[0].trim() ?? "unknown";
   const [attempt, globalAttempt] = await Promise.all([
@@ -397,7 +398,7 @@ async function access(request: Request, env: RuntimeEnv, db: Db): Promise<Row> {
   if (attempt.error || globalAttempt.error) throw new ApiError(503, "DATABASE_ERROR", "Не удалось проверить доступ");
   if (Number(attempt.data) > 10 || Number(globalAttempt.data) > 250) throw new ApiError(429, "RATE_LIMITED", "Слишком много попыток. Попробуйте позже");
   if (!await verifyAccessCode(code, await setting(db, "guest_access_code"), required(env, "GUEST_ACCESS_CODE"))) throw new ApiError(401, "WRONG_CODE", "Код не подошёл");
-  const generation = await setting(db, "guest_access_generation") ?? "1", guestId = await identity(request, env) ?? crypto.randomUUID();
+  const generation = await setting(db, "guest_access_generation") ?? "1", guestId = await identity(incomingGuestToken, env) ?? crypto.randomUUID();
   const secret = required(env, "WISHLIST_SESSION_SECRET"), expiresAt = now() + ACCESS_SECONDS;
   const [accessToken, guestToken] = await Promise.all([
     signToken({ v: 1, purpose: "access", aud: AUDIENCE, generation, iat: now(), exp: expiresAt }, secret),
@@ -493,8 +494,15 @@ export async function handleRequest(request: Request, env: RuntimeEnv, injectedD
     if (route === "/api/access" && request.method === "POST") return json(await access(request, env, db), headers);
     if (route === "/api/owner/login" && request.method === "POST") return json(await ownerLogin(request, env, db), headers);
     if (route === "/api/maintenance/refresh-prices" && request.method === "POST") return json(await refreshPrices(request, env, db), headers);
-    const ctx = await context(request, env, db);
-    if (route === "/api/items" && request.method === "GET") {
+    let credentials: { accessToken: string; guestToken: string | null } | undefined;
+    if (route === "/api/items" && request.method === "POST") {
+      if (request.headers.get("Content-Type")?.split(";", 1)[0].trim().toLowerCase() !== "text/plain") throw new ApiError(415, "INVALID_CONTENT_TYPE", "Ожидается текстовый запрос");
+      const input = await body(request, 32 * 1024);
+      if (Object.keys(input).some(key => key !== "accessToken" && key !== "guestToken")) throw new ApiError(400, "INVALID_INPUT", "Некорректный запрос");
+      credentials = { accessToken: string(input.accessToken, 16384) ?? "", guestToken: string(input.guestToken, 16384) };
+    }
+    const ctx = await context(request, env, db, credentials);
+    if (route === "/api/items" && (request.method === "GET" || request.method === "POST")) {
       mustAccess(ctx);
       const [items, saved] = await Promise.all([listItems(db, ctx), readComposition(db)]);
       const composition = ctx.owner ? saved.envelope.composition : guestComposition(saved.envelope.composition, items);

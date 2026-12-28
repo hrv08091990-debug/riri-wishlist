@@ -12,7 +12,7 @@ const env: RuntimeEnv = {
 const guestId = "00000000-0000-4000-8000-000000000001";
 const sample = { id: "fixture-item", title: "Fixture wish", brand: null, description: null, category: "Fixture", source_url: "https://example.test/product", image_url: null, image_storage_path: "catalog/opaque.webp", price_exact: 1499, currency: "RUB", size: null, color: null, variant: null, desired_quantity: 1, priority: 0, allow_alternatives: false, lifecycle: "active", card_size: "standard", sort_order: 1, price_checked_at: 1000, created_at: 1000, updated_at: 1000 };
 
-function fakeDb(options: { generation?: string; owner?: boolean; rows?: Record<string, unknown>[]; signingError?: boolean; missingImages?: string[]; uploadError?: boolean } = {}) {
+function fakeDb(options: { generation?: string; owner?: boolean; ownerPasswordGeneration?: string; rows?: Record<string, unknown>[]; signingError?: boolean; missingImages?: string[]; uploadError?: boolean } = {}) {
   const state = { rpcNames: [] as string[], savedItems: [] as Record<string, unknown>[], priceUpdates: [] as Record<string, unknown>[], signedImages: 0, signedBatches: 0, signedPaths: [] as string[], uploads: [] as { path: string; bytes: Uint8Array; options: Record<string, unknown> }[], authCalls: 0, tables: [] as string[] };
   const rows: Record<string, unknown>[] = options.rows ?? [{ ...sample }];
   function builder(table: string) {
@@ -21,7 +21,12 @@ function fakeDb(options: { generation?: string; owner?: boolean; rows?: Record<s
       select() { return query; }, order() { return query; }, range() { return query; },
       eq(key: string, value: unknown) { filters[key] = value; return query; },
       maybeSingle() {
-        return Promise.resolve({ data: table === "wishlist_settings" && filters.key === "guest_access_generation" ? { value: options.generation ?? "1" } : null, error: null });
+        const ownerPassword = options.ownerPasswordGeneration ? JSON.stringify({
+          version: 1, salt: Buffer.alloc(16).toString("base64url"), hash: Buffer.alloc(32).toString("base64url"),
+          iterations: 210000, generation: options.ownerPasswordGeneration,
+        }) : null;
+        return Promise.resolve({ data: table === "wishlist_settings" && filters.key === "guest_access_generation" ? { value: options.generation ?? "1" } :
+          table === "wishlist_settings" && filters.key === "owner_password_v1" && ownerPassword ? { value: ownerPassword } : null, error: null });
       },
       insert() { return Promise.resolve({ data: null, error: null }); },
       then(resolve: (result: unknown) => unknown) {
@@ -73,6 +78,12 @@ function fakeDb(options: { generation?: string; owner?: boolean; rows?: Record<s
 function request(path: string, method = "GET", headers: Record<string, string> = {}, value?: unknown) {
   return new Request(`https://project.example.test/functions/v1/wishlist-api${path}`, { method, headers: { Origin: "https://example.github.io", ...headers, ...(value === undefined ? {} : { "Content-Type": "application/json" }) }, ...(value === undefined ? {} : { body: JSON.stringify(value) }) });
 }
+function plainRequest(path: string, value: unknown, headers: Record<string, string> = {}) {
+  return new Request(`https://project.example.test/functions/v1/wishlist-api${path}`, {
+    method: "POST", headers: { Origin: "https://example.github.io", "Content-Type": "text/plain;charset=UTF-8", ...headers },
+    body: JSON.stringify(value),
+  });
+}
 async function guestHeaders(generation = "1") {
   const exp = Math.floor(Date.now() / 1000) + 3600;
   return { Authorization: `Bearer ${await signToken({ v: 1, purpose: "access", aud: "private-wishlist", generation, exp }, env.WISHLIST_SESSION_SECRET!)}`, "X-Wishlist-Guest": await signToken({ v: 1, purpose: "guest", aud: "private-wishlist", guestId, exp }, env.WISHLIST_SESSION_SECRET!) };
@@ -123,6 +134,86 @@ test("code gate returns separate tokens without cookies and preserves identity",
   assert.equal(typeof result.accessToken, "string"); assert.equal(typeof result.guestToken, "string");
   assert.equal(response.headers.has("Set-Cookie"), false);
   assert.equal(JSON.parse(Buffer.from(result.guestToken.split(".")[0], "base64url").toString()).guestId, guestId);
+});
+test("simple code request preserves a signed guest identity without custom headers", async () => {
+  const { db, state } = fakeDb(), old = await guestHeaders();
+  const response = await handleRequest(plainRequest("/api/access", { code: env.GUEST_ACCESS_CODE, guestToken: old["X-Wishlist-Guest"] }), env, db);
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("Cache-Control")!, /private, no-store/u);
+  assert.equal(response.headers.get("Access-Control-Allow-Origin"), "https://example.github.io");
+  assert.equal(response.headers.has("Set-Cookie"), false);
+  assert.equal(JSON.parse(Buffer.from((await response.json()).guestToken.split(".")[0], "base64url").toString()).guestId, guestId);
+  assert.deepEqual(state.rpcNames, ["wishlist_access_attempt", "wishlist_access_attempt"]);
+
+  const wrong = await handleRequest(plainRequest("/api/access", { code: "incorrect", guestToken: old["X-Wishlist-Guest"] }), env, db);
+  assert.equal(wrong.status, 401);
+  assert.equal((await wrong.json()).code, "WRONG_CODE");
+});
+test("simple code request never trusts a forged or expired guest token", async () => {
+  const { db } = fakeDb();
+  const expired = await signToken({ v: 1, purpose: "guest", aud: "private-wishlist", guestId, exp: Math.floor(Date.now() / 1000) - 1 }, env.WISHLIST_SESSION_SECRET!);
+  for (const guestToken of [expired, "forged.token"]) {
+    const response = await handleRequest(plainRequest("/api/access", { code: env.GUEST_ACCESS_CODE, guestToken }), env, db);
+    assert.equal(response.status, 200);
+    assert.notEqual(JSON.parse(Buffer.from((await response.json()).guestToken.split(".")[0], "base64url").toString()).guestId, guestId);
+  }
+});
+test("simple catalogue request reads signed capabilities from the body without preflight headers", async () => {
+  const { db, state } = fakeDb(), headers = await guestHeaders();
+  const response = await handleRequest(plainRequest("/api/items", {
+    accessToken: headers.Authorization.slice("Bearer ".length), guestToken: headers["X-Wishlist-Guest"],
+  }), env, db);
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("Cache-Control")!, /private, no-store/u);
+  assert.equal(response.headers.has("Set-Cookie"), false);
+  const result = await response.json();
+  assert.equal(result.ownerPrivacy, false);
+  assert.equal(result.items[0].availability.state, "reserved");
+  assert.equal(result.items[0].imageUrl, "https://storage.example.test/catalog/opaque.webp");
+  assert.equal(result.composition.version, 1);
+  assert.equal(state.signedBatches, 1);
+});
+test("simple catalogue request rejects missing, tampered, expired and rotated access before cataloguing", async () => {
+  const headers = await guestHeaders(), validGuest = headers["X-Wishlist-Guest"];
+  const expired = await signToken({ v: 1, purpose: "access", aud: "private-wishlist", generation: "1", exp: Math.floor(Date.now() / 1000) - 1 }, env.WISHLIST_SESSION_SECRET!);
+  for (const accessToken of ["", "forged.token", expired]) {
+    const { db, state } = fakeDb();
+    const response = await handleRequest(plainRequest("/api/items", { accessToken, guestToken: validGuest }), env, db);
+    assert.equal(response.status, 401);
+    assert.equal(state.rpcNames.includes("wishlist_public_items"), false);
+    assert.equal(state.signedImages, 0);
+  }
+  const rotated = fakeDb({ generation: "2" });
+  const response = await handleRequest(plainRequest("/api/items", { accessToken: headers.Authorization.slice(7), guestToken: validGuest }), env, rotated.db);
+  assert.equal(response.status, 401);
+  assert.equal(rotated.state.signedImages, 0);
+});
+test("simple catalogue request preserves owner privacy and denies foreign origins", async () => {
+  const owner = fakeDb({ ownerPasswordGeneration: "owner-v1" });
+  const issued = Math.floor(Date.now() / 1000);
+  const ownerToken = await signToken({ v: 1, purpose: "owner", aud: "private-wishlist", generation: "owner-v1", iat: issued, exp: issued + 3600 }, env.WISHLIST_SESSION_SECRET!);
+  const response = await handleRequest(plainRequest("/api/items", { accessToken: ownerToken }), env, owner.db);
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).ownerPrivacy, true);
+  assert.equal(owner.state.rpcNames.includes("wishlist_public_items"), false);
+  assert.equal(owner.state.authCalls, 0);
+
+  const rejected = fakeDb();
+  const forbidden = await handleRequest(plainRequest("/api/items", { accessToken: ownerToken }, { Origin: "https://foreign.example" }), env, rejected.db);
+  assert.equal(forbidden.status, 403);
+  assert.equal(forbidden.headers.has("Access-Control-Allow-Origin"), false);
+  assert.equal(rejected.state.tables.length, 0);
+});
+test("simple catalogue request bounds and validates its text body", async () => {
+  const { db, state } = fakeDb();
+  const invalid = await handleRequest(plainRequest("/api/items", { accessToken: 123 }), env, db);
+  assert.equal(invalid.status, 400);
+  const oversized = await handleRequest(plainRequest("/api/items", { accessToken: "x".repeat(33 * 1024) }), env, db);
+  assert.equal(oversized.status, 413);
+  const wrongType = await handleRequest(request("/api/items", "POST", {}, { accessToken: "not-a-token" }), env, db);
+  assert.equal(wrongType.status, 415);
+  assert.equal(state.rpcNames.includes("wishlist_public_items"), false);
+  assert.equal(state.signedImages, 0);
 });
 test("guest sees status; a rotated generation invalidates access before signing images", async () => {
   const { db, state } = fakeDb();

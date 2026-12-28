@@ -26,7 +26,51 @@ function requestAuth(path: string, extraHeaders?: HeadersInit) {
   else headers.delete("Authorization");
   if (identity && !ownerToken && !loggingIn) headers.set("X-Wishlist-Guest", identity);
   else headers.delete("X-Wishlist-Guest");
-  return { locked, loggingIn, ownerToken, headers };
+  return { locked, loggingIn, ownerToken, accessToken, identity, headers };
+}
+
+/** Catalog reads use a simple CORS request: no preflight, credentials or tokens in the URL. */
+export async function apiReadCatalog(signal: AbortSignal): Promise<Response> {
+  if (import.meta.env.DEV && isPrivatePreview()) {
+    return fetch("/__private-preview__/api/items", { signal, credentials: "omit" });
+  }
+  if (configurationError) throw new Error(configurationError);
+  const { locked, ownerToken, accessToken, identity } = requestAuth("/api/items");
+  if (locked) return Response.json({ code: "OWNER_REQUIRED" }, { status: 403 });
+  const response = await fetch(`${apiBaseUrl}/api/items`, {
+    method: "POST",
+    headers: { "Content-Type": "text/plain" },
+    body: JSON.stringify({ accessToken, guestToken: ownerToken ? null : identity }),
+    credentials: "omit",
+    signal,
+  });
+  if (ownerToken && (response.status === 401 || response.status === 403)) invalidateOwnerSession(ownerToken);
+  if (!ownerToken && response.status === 401) clearGuestAccess();
+  return response;
+}
+
+/** The invitation code also avoids a browser preflight; the server still verifies it. */
+export async function apiUnlockGuest(code: string): Promise<Response> {
+  if (import.meta.env.DEV && isPrivatePreview()) {
+    return apiFetch("/api/access", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code }) });
+  }
+  if (configurationError) throw new Error(configurationError);
+  const { locked, identity } = requestAuth("/api/access");
+  if (locked) return Response.json({ code: "OWNER_REQUIRED", message: "Введите пароль владелицы, чтобы продолжить." }, { status: 403 });
+  const result = await getJsonViaXhr<{ accessToken?: string; guestToken?: string; message?: string; error?: string }>(
+    `${apiBaseUrl}/api/access`,
+    new Headers({ "Content-Type": "text/plain" }),
+    new AbortController().signal,
+    12_000,
+    undefined,
+    { method: "POST", body: JSON.stringify({ code, guestToken: identity }), timeoutMessage: "Проверка кода не завершилась за 12 секунд. Попробуйте ещё раз." },
+  );
+  if (result.status >= 200 && result.status < 300) {
+    if (!result.payload?.accessToken || !result.payload.guestToken) throw new Error("Сервер не подтвердил безопасный вход.");
+    writeStored(GUEST_KEY, result.payload.guestToken);
+    writeStored(ACCESS_KEY, result.payload.accessToken);
+  }
+  return Response.json(result.payload ?? {}, { status: result.status });
 }
 
 export async function apiFetch(path: string, options: RequestInit = {}): Promise<Response> {
@@ -62,11 +106,16 @@ export async function apiGetItemsViaXhr<T>(signal: AbortSignal, timeoutMs = 12_0
     return getJsonViaXhr<T>(`/__private-preview__/api/items?retry=${Date.now()}`, new Headers(), signal, timeoutMs);
   }
   if (configurationError) throw new Error(configurationError);
-  const { locked, ownerToken, headers } = requestAuth("/api/items");
+  const { locked, ownerToken, accessToken, identity } = requestAuth("/api/items");
   if (locked) return { status: 403, payload: null };
-  // The nonce bypasses an intermediary cache; access tokens never enter the URL.
-  const url = `${apiBaseUrl}/api/items?retry=${Date.now()}`;
-  const result = await getJsonViaXhr<T>(url, headers, signal, timeoutMs);
+  const result = await getJsonViaXhr<T>(
+    `${apiBaseUrl}/api/items`,
+    new Headers({ "Content-Type": "text/plain" }),
+    signal,
+    timeoutMs,
+    undefined,
+    { method: "POST", body: JSON.stringify({ accessToken, guestToken: ownerToken ? null : identity }) },
+  );
   if (ownerToken && (result.status === 401 || result.status === 403)) invalidateOwnerSession(ownerToken);
   if (!ownerToken && result.status === 401) clearGuestAccess();
   return result;

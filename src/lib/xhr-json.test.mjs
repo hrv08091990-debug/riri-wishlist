@@ -20,7 +20,7 @@ class FakeXhr {
 
   open(method, url, async) { this.method = method; this.url = url; this.async = async; this.readyState = 1; }
   setRequestHeader(name, value) { this.requestHeaders.set(name, value); }
-  send() { this.sent = true; }
+  send(body) { this.sent = true; this.body = body; }
   abort() { this.aborted = true; this.onabort?.(); }
   push(text, status = 200) {
     this.status = status;
@@ -53,6 +53,26 @@ test("parses a complete catalog before XHR closes and keeps auth headers out of 
   xhr.push('{"items":[{"id":"wish-1"}]}');
   assert.deepEqual(await pending, { status: 200, payload: { items: [{ id: "wish-1" }] } });
   assert.equal(xhr.aborted, true);
+});
+
+test("posts a text/plain catalog request without authorization headers or query tokens", async () => {
+  const xhr = new FakeXhr();
+  const body = JSON.stringify({ accessToken: "signed-access", guestToken: "signed-guest" });
+  const pending = getJsonViaXhr(
+    "https://example.test/api/items",
+    new Headers({ "Content-Type": "text/plain" }),
+    new AbortController().signal,
+    12_000,
+    () => xhr,
+    { method: "POST", body },
+  );
+  assert.equal(xhr.method, "POST");
+  assert.equal(xhr.url, "https://example.test/api/items");
+  assert.equal(xhr.body, body);
+  assert.deepEqual([...xhr.requestHeaders], [["content-type", "text/plain"]]);
+  assert.equal(xhr.withCredentials, false);
+  xhr.finish('{"items":[]}');
+  assert.deepEqual(await pending, { status: 200, payload: { items: [] } });
 });
 
 test("waits for complete JSON when progress arrives in parts", async () => {
@@ -95,6 +115,20 @@ test("independent watchdog stops XHR when the browser emits no timeout event", a
   const xhr = new FakeXhr();
   const pending = getJsonViaXhr("https://example.test/api/items", new Headers(), new AbortController().signal, 10, () => xhr);
   await assert.rejects(pending, /лимит времени/);
+  assert.equal(xhr.aborted, true);
+});
+
+test("the invitation-code watchdog reports a code timeout instead of a catalog timeout", async () => {
+  const xhr = new FakeXhr();
+  const pending = getJsonViaXhr(
+    "https://example.test/api/access",
+    new Headers({ "Content-Type": "text/plain" }),
+    new AbortController().signal,
+    10,
+    () => xhr,
+    { method: "POST", body: '{"code":"example"}', timeoutMessage: "Проверка кода не завершилась." },
+  );
+  await assert.rejects(pending, /Проверка кода не завершилась/);
   assert.equal(xhr.aborted, true);
 });
 

@@ -9,7 +9,7 @@ import {
   useState,
 } from "react";
 import { ViewportLayer } from "@/components/viewport-layer";
-import { apiFetch, apiGetItemsViaXhr } from "@/lib/api";
+import { apiFetch, apiGetItemsViaXhr, apiReadCatalog, apiUnlockGuest } from "@/lib/api";
 import { configurationError } from "@/lib/supabase";
 import { CatalogAccessError, CatalogHttpError, retryCatalog, shouldRetryCatalog } from "@/lib/catalog-retry";
 import { assetUrl } from "@/lib/assets";
@@ -67,7 +67,7 @@ export function WishlistApp() {
     activeRequest.current = controller;
     if (!silent) { setNotice(""); setLoading(true); }
     try {
-      await retryCatalog(async attempt => {
+      await retryCatalog(async () => {
         if (controller.signal.aborted) return;
         const fetchController = new AbortController();
         const abortFetch = () => fetchController.abort();
@@ -75,7 +75,7 @@ export function WishlistApp() {
         const startedAt = Date.now();
         try {
           const headers = await catalogHeadersOrXhr<CatalogPayload>({
-            response: apiFetch(attempt === 0 ? "/api/items" : `/api/items?retry=${Date.now()}-${attempt}`, { signal: fetchController.signal }),
+            response: apiReadCatalog(fetchController.signal),
             fallback: timeoutMs => apiGetItemsViaXhr<CatalogPayload>(controller.signal, timeoutMs),
             abortResponse: abortFetch,
             signal: controller.signal,
@@ -237,7 +237,7 @@ function AccessGate({ onUnlocked }: { onUnlocked: () => Promise<void> }) {
     event.preventDefault();
     setError(""); setBusy(true);
     try {
-      const response = await apiFetch("/api/access", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code }) });
+      const response = await apiUnlockGuest(code);
       const payload = await readJson<Record<string, never>>(response);
       if (!response.ok) throw new Error(payload.message || payload.error || (response.status === 429 ? "Слишком много попыток. Сделайте паузу." : "Код не подошёл. Попробуйте ещё раз."));
       await onUnlocked();
