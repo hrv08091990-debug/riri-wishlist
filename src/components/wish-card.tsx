@@ -4,6 +4,7 @@ import { useState, type CSSProperties } from "react";
 import { apiFetch } from "@/lib/api";
 import type { WishItem, ImageCrop, ReservationState } from "@/lib/wish-item";
 import type { CanvasItemLayout } from "@/lib/free-composition";
+import { sharedWildberriesBasketUrl } from "@/lib/shared-basket";
 import { GiftButton } from "./gift-button";
 export type { WishItem } from "@/lib/wish-item";
 
@@ -56,6 +57,7 @@ export function WishCard({ item, index, slot, ownerPrivacy, onReserve, onChanged
   const treatment = item.imageStyle === "cutout" || (!item.imageStyle && /cutout|transparent/i.test(item.imageUrl ?? "")) ? "cutout" : "organic";
   const imageZoom = 1;
   const imageCrop = validImageCrop(item.imageCrop);
+  const basketBuyUrl = sharedWildberriesBasketUrl(item.sourceUrl);
   const cropStyle = imageCrop ? { "--cutout-aspect": imageCrop.width / imageCrop.height * sourceAspect } as CSSProperties : undefined;
   const imagePlacement: CSSProperties | undefined = placement ? { position: "absolute", left: placement.image.x, top: placement.image.y, width: placement.image.width, height: placement.image.height, transform: `translate(-50%, -50%) rotate(${placement.image.rotation}deg)`, transformOrigin: "50% 50%", zIndex: placement.image.z, "--free-image-height": `${placement.image.height}px` } as CSSProperties : undefined;
   const separateControls = Boolean(placement?.button);
@@ -91,7 +93,10 @@ export function WishCard({ item, index, slot, ownerPrivacy, onReserve, onChanged
     </a>
     <div className="collage-label" style={labelPlacement}>
       <div className="wish-card__caption" style={textPlacement} data-composition-part="label" data-item-id={item.id} data-testid={"composition-label-" + item.id} tabIndex={editor ? 0 : undefined} role={editor ? "button" : undefined} aria-label={editor ? "Выбрать текст: " + item.title : undefined}><h3><a href={editor ? undefined : safeExternalUrl(item.sourceUrl)} target={editor ? undefined : "_blank"} rel="noreferrer noopener" tabIndex={editor ? -1 : undefined}>{item.title}</a></h3></div>
-      <div className="wish-card__actions" style={buttonPlacement} data-composition-part="button" data-item-id={item.id} data-testid={"composition-button-" + item.id} tabIndex={editor ? 0 : undefined} role={editor ? "button" : undefined} aria-label={editor ? "Выбрать кнопку: " + item.title : undefined}>{controls}</div>
+      <div className="wish-card__actions" style={buttonPlacement} data-composition-part="button" data-item-id={item.id} data-testid={"composition-button-" + item.id} tabIndex={editor ? 0 : undefined} role={editor ? "button" : undefined} aria-label={editor ? "Выбрать кнопку: " + item.title : undefined}>
+        {controls}
+        {basketBuyUrl && <a className="wish-card__buy" href={editor ? undefined : basketBuyUrl} target={editor ? undefined : "_blank"} rel="noreferrer noopener" referrerPolicy="no-referrer" tabIndex={editor ? -1 : undefined} aria-hidden={editor ? true : undefined}>Купить</a>}
+      </div>
     </div>
   </article>;
 }

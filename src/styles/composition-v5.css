@@ -161,5 +161,41 @@
 }
 .collection-v4 .editorial-scene.editorial-scene--v5 .wish-card .gift-button__sparkle { width: 10px; height: 10px; top: 3px; }
 .collection-v4 .editorial-scene.editorial-scene--v5 .wish-card__actions { margin-top: -3px; }
+.wish-card__actions > .wish-card__buy {
+  position: relative;
+  isolation: isolate;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 88px;
+  min-height: 44px;
+  color: #f0dcc1;
+  font-family: var(--sans);
+  font-size: .73rem;
+  line-height: 1;
+  padding: 0;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.wish-card__actions > .wish-card__buy::before,
+.wish-card__actions > .wish-card__buy::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 5px 3px 6px 2px;
+  border: 1px solid #d5ad88;
+  border-radius: 47% 53% 44% 56% / 56% 46% 54% 44%;
+  transform: rotate(-6deg);
+}
+.wish-card__actions > .wish-card__buy::before { background: #724834; }
+.wish-card__actions > .wish-card__buy::after {
+  inset: 7px 1px 3px 4px;
+  border-color: #b98f73;
+  background: transparent;
+  border-radius: 54% 46% 58% 42% / 46% 57% 43% 54%;
+  transform: rotate(7deg);
+}
+.wish-card__actions > .wish-card__buy:hover { color: #fff0d4; }
+.wish-card__actions > .wish-card__buy:focus-visible { outline: 2px solid #edc78d; outline-offset: 3px; }
 .collection-v4 .editorial-scene.editorial-scene--v5 .mine-actions { gap: 0; }
 .collection-v4 .editorial-scene.editorial-scene--v5 .mine-actions button { min-height: 44px; padding: 5px 7px; font-size: .7rem; }
