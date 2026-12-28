@@ -228,6 +228,9 @@ async function ownerPasswordSetting(db: Db): Promise<OwnerPasswordSetting> {
 }
 function guestComposition(document: CompositionDocument, items: Row[]): CompositionDocument {
   const activeIds = new Set(items.filter(item => item.lifecycle === "active").map(item => String(item.id)));
+  return guestCompositionForIds(document, activeIds);
+}
+function guestCompositionForIds(document: CompositionDocument, activeIds: ReadonlySet<string>): CompositionDocument {
   return {
     version: 1,
     sections: Object.fromEntries(Object.entries(document.sections).map(([section, layouts]) => [
@@ -374,17 +377,29 @@ async function itemViews(rows: Row[], db: Db, owner: boolean, neutral = false): 
   }
   return Promise.all(rows.map(row => itemView(row, db, owner, neutral, images)));
 }
-async function listItems(db: Db, ctx: Context, ownerList = false): Promise<Row[]> {
+async function listItemRows(db: Db, ctx: Context, ownerList = false): Promise<Row[]> {
   if (ownerList || ctx.owner) {
     let query = db.from(TABLES.items).select("*").order("sort_order").order("id");
     if (!ownerList) query = query.eq("lifecycle", "active");
     const { data, error } = await query;
     if (error) throw new ApiError(503, "DATABASE_ERROR", "Не удалось загрузить желания");
-    return itemViews((data ?? []) as Row[], db, ownerList, true);
+    return (data ?? []) as Row[];
   }
   const { data, error } = await db.rpc("wishlist_public_items", { p_guest_id: ctx.guestId ?? "" });
   if (error) throw new ApiError(503, "DATABASE_ERROR", "Не удалось загрузить желания");
-  return itemViews((data ?? []) as Row[], db, false);
+  return (data ?? []) as Row[];
+}
+async function listItems(db: Db, ctx: Context, ownerList = false): Promise<Row[]> {
+  return itemViews(await listItemRows(db, ctx, ownerList), db, ownerList, Boolean(ctx.owner) || ownerList);
+}
+async function activeItemIds(db: Db): Promise<Set<string>> {
+  const { data, error } = await db.from(TABLES.items).select("id").eq("lifecycle", "active");
+  if (error) throw new ApiError(503, "DATABASE_ERROR", "Не удалось загрузить желания");
+  return new Set((data ?? []).map(row => String(row.id)));
+}
+function catalogIndex(value: unknown, minimum: number, maximum: number): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < minimum || value > maximum) throw new ApiError(400, "INVALID_INPUT", "Некорректная часть коллекции");
+  return value;
 }
 async function access(request: Request, env: RuntimeEnv, db: Db): Promise<Row> {
   const input = await body(request), code = string(input.code, 160, true)!;
@@ -495,15 +510,37 @@ export async function handleRequest(request: Request, env: RuntimeEnv, injectedD
     if (route === "/api/owner/login" && request.method === "POST") return json(await ownerLogin(request, env, db), headers);
     if (route === "/api/maintenance/refresh-prices" && request.method === "POST") return json(await refreshPrices(request, env, db), headers);
     let credentials: { accessToken: string; guestToken: string | null } | undefined;
+    let catalogInput: Row | null = null;
     if (route === "/api/items" && request.method === "POST") {
       if (request.headers.get("Content-Type")?.split(";", 1)[0].trim().toLowerCase() !== "text/plain") throw new ApiError(415, "INVALID_CONTENT_TYPE", "Ожидается текстовый запрос");
       const input = await body(request, 32 * 1024);
-      if (Object.keys(input).some(key => key !== "accessToken" && key !== "guestToken")) throw new ApiError(400, "INVALID_INPUT", "Некорректный запрос");
+      const segment = input.segment;
+      const allowed = segment === undefined ? ["accessToken", "guestToken"] : segment === "items" ? ["accessToken", "guestToken", "segment", "offset", "limit"] : segment === "composition" ? ["accessToken", "guestToken", "segment", "section", "viewport"] : null;
+      if (!allowed || Object.keys(input).some(key => !allowed.includes(key))) throw new ApiError(400, "INVALID_INPUT", "Некорректный запрос");
+      catalogInput = input;
       credentials = { accessToken: string(input.accessToken, 16384) ?? "", guestToken: string(input.guestToken, 16384) };
     }
     const ctx = await context(request, env, db, credentials);
     if (route === "/api/items" && (request.method === "GET" || request.method === "POST")) {
       mustAccess(ctx);
+      if (catalogInput?.segment === "items") {
+        const offset = catalogIndex(catalogInput.offset, 0, 10000), limit = catalogIndex(catalogInput.limit, 1, 8);
+        const rows = await listItemRows(db, ctx);
+        const items = await itemViews(rows.slice(offset, offset + limit), db, false, Boolean(ctx.owner));
+        return json({ items, total: rows.length, offset, ownerPrivacy: Boolean(ctx.owner) }, headers);
+      }
+      if (catalogInput?.segment === "composition") {
+        const section = catalogInput.section;
+        if (section !== "beauty" && section !== "inspiration" && section !== "home") throw new ApiError(400, "INVALID_INPUT", "Некорректный раздел коллекции");
+        const viewport = catalogInput.viewport;
+        if (viewport !== undefined && viewport !== "desktop" && viewport !== "mobile") throw new ApiError(400, "INVALID_INPUT", "Некорректный экран коллекции");
+        const saved = await readComposition(db);
+        const layouts = saved.envelope.composition.sections[section];
+        const selectedLayouts = layouts && viewport ? (layouts[viewport] ? { [viewport]: layouts[viewport] } : {}) : layouts;
+        const selected: CompositionDocument = { version: 1, sections: selectedLayouts ? { [section]: selectedLayouts } : {} };
+        const composition = ctx.owner ? selected : guestCompositionForIds(selected, await activeItemIds(db));
+        return json({ composition, ownerPrivacy: Boolean(ctx.owner) }, headers);
+      }
       const [items, saved] = await Promise.all([listItems(db, ctx), readComposition(db)]);
       const composition = ctx.owner ? saved.envelope.composition : guestComposition(saved.envelope.composition, items);
       return json({ items, ownerPrivacy: Boolean(ctx.owner), composition }, headers);

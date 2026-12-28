@@ -6,6 +6,10 @@ import { getJsonViaXhr, type XhrJsonResult } from "./xhr-json";
 
 const ACCESS_KEY = "riri-wishlist.guest-access.v1";
 const GUEST_KEY = "riri-wishlist.guest-identity.v1";
+export type CatalogSegment =
+  | { segment: "items"; offset: number; limit: number }
+  | { segment: "composition"; section: "beauty" | "inspiration" | "home"; viewport?: "desktop" | "mobile" };
+export type CatalogAccessSnapshot = { ownerToken: string | null; accessToken: string | null };
 function readStored(key: string): string | null { try { return localStorage.getItem(key); } catch { return null; } }
 function writeStored(key: string, value: string): void {
   try { localStorage.setItem(key, value); }
@@ -29,6 +33,17 @@ function requestAuth(path: string, extraHeaders?: HeadersInit) {
   return { locked, loggingIn, ownerToken, accessToken, identity, headers };
 }
 
+export function catalogAccessSnapshot(): CatalogAccessSnapshot {
+  const { ownerToken, accessToken } = requestAuth("/api/items");
+  return { ownerToken, accessToken };
+}
+
+/** A single failed browser transport must never erase a still-valid session. */
+export function invalidateConfirmedCatalogAccess(snapshot: CatalogAccessSnapshot): void {
+  if (snapshot.ownerToken) invalidateOwnerSession(snapshot.ownerToken);
+  else if (snapshot.accessToken && readStored(ACCESS_KEY) === snapshot.accessToken) clearGuestAccess();
+}
+
 /** Catalog reads use a simple CORS request: no preflight, credentials or tokens in the URL. */
 export async function apiReadCatalog(signal: AbortSignal): Promise<Response> {
   if (import.meta.env.DEV && isPrivatePreview()) {
@@ -46,6 +61,21 @@ export async function apiReadCatalog(signal: AbortSignal): Promise<Response> {
   });
   if (ownerToken && (response.status === 401 || response.status === 403)) invalidateOwnerSession(ownerToken);
   if (!ownerToken && response.status === 401) clearGuestAccess();
+  return response;
+}
+
+/** Segment reads keep every private field behind the same access token as the full catalogue. */
+export async function apiReadCatalogSegment(segment: CatalogSegment, signal: AbortSignal): Promise<Response> {
+  if (configurationError) throw new Error(configurationError);
+  const { locked, ownerToken, accessToken, identity } = requestAuth("/api/items");
+  if (locked) return Response.json({ code: "OWNER_REQUIRED" }, { status: 403 });
+  const response = await fetch(`${apiBaseUrl}/api/items`, {
+    method: "POST",
+    headers: { "Content-Type": "text/plain" },
+    body: JSON.stringify({ accessToken, guestToken: ownerToken ? null : identity, ...segment }),
+    credentials: "omit",
+    signal,
+  });
   return response;
 }
 
@@ -118,6 +148,21 @@ export async function apiGetItemsViaXhr<T>(signal: AbortSignal, timeoutMs = 12_0
   );
   if (ownerToken && (result.status === 401 || result.status === 403)) invalidateOwnerSession(ownerToken);
   if (!ownerToken && result.status === 401) clearGuestAccess();
+  return result;
+}
+
+export async function apiGetCatalogSegmentViaXhr<T>(segment: CatalogSegment, signal: AbortSignal, timeoutMs = 8_000): Promise<XhrJsonResult<T>> {
+  if (configurationError) throw new Error(configurationError);
+  const { locked, ownerToken, accessToken, identity } = requestAuth("/api/items");
+  if (locked) return { status: 403, payload: null };
+  const result = await getJsonViaXhr<T>(
+    `${apiBaseUrl}/api/items`,
+    new Headers({ "Content-Type": "text/plain" }),
+    signal,
+    timeoutMs,
+    undefined,
+    { method: "POST", body: JSON.stringify({ accessToken, guestToken: ownerToken ? null : identity, ...segment }) },
+  );
   return result;
 }
 

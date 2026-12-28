@@ -28,6 +28,8 @@ export type WishItem = {
   allowAlternatives?: boolean | null;
   reservationState?: ReservationState;
   isMine?: boolean;
+  /** A confirmed local write is waiting for exact catalogue aggregates. */
+  availabilityPending?: boolean;
   availability?: {
     desired: number;
     reserved: number;

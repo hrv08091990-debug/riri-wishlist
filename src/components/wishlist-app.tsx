@@ -9,13 +9,17 @@ import {
   useState,
 } from "react";
 import { ViewportLayer } from "@/components/viewport-layer";
-import { apiFetch, apiGetItemsViaXhr, apiReadCatalog, apiUnlockGuest } from "@/lib/api";
+import { apiFetch, apiGetCatalogSegmentViaXhr, apiGetItemsViaXhr, apiReadCatalog, apiReadCatalogSegment, apiUnlockGuest, catalogAccessSnapshot, invalidateConfirmedCatalogAccess, type CatalogSegment } from "@/lib/api";
 import { configurationError } from "@/lib/supabase";
 import { CatalogAccessError, CatalogHttpError } from "@/lib/catalog-retry";
-import { assetUrl } from "@/lib/assets";
+import { assetUrl, isPrivatePreview } from "@/lib/assets";
 import { clearImageUrlCache, rememberSignedImageUrls, reusableSignedImageUrl } from "@/lib/image-identity";
 import { readCompleteJson } from "@/lib/read-complete-json";
 import { withDeadline } from "@/lib/catalog-header-fallback";
+import { CATALOG_PAGE_SIZE, CatalogIntegrityError, collectCatalogPages, isPlausibleCatalogPage, type CatalogItemPage } from "@/lib/catalog-segments";
+import { retryCatalog } from "@/lib/catalog-retry";
+import { CatalogTransportAccessError, CatalogTransportClientError, firstValidCatalogResponse } from "@/lib/catalog-transport";
+import { applyConfirmedReservation, applyConfirmedReservationAction } from "@/lib/confirmed-reservation";
 import { COLLECTION_CATEGORIES, collectionCategory } from "@/lib/categories";
 import type { WishItem } from "@/lib/wish-item";
 export type { WishItem } from "@/lib/wish-item";
@@ -38,9 +42,9 @@ const FETCH_TIMEOUT_MS = 12_000;
 const HEADER_TIMEOUT_MS = 8_000;
 const BODY_TIMEOUT_MS = 8_000;
 const XHR_TIMEOUT_MS = 14_000;
-type CatalogPayload = { items?: WishItem[]; ownerPrivacy?: boolean; composition?: unknown } & ApiError;
+type CatalogPayload = { items?: WishItem[]; ownerPrivacy?: boolean; composition?: unknown; total?: number; offset?: number } & ApiError;
 
-async function readCatalogViaFetch(signal: AbortSignal): Promise<{ status: number; payload: CatalogPayload | null }> {
+async function readCatalogViaFetch(signal: AbortSignal, segment?: CatalogSegment): Promise<{ status: number; payload: CatalogPayload | null }> {
   const fetchController = new AbortController();
   const abortFetch = () => fetchController.abort();
   signal.addEventListener("abort", abortFetch, { once: true });
@@ -48,7 +52,7 @@ async function readCatalogViaFetch(signal: AbortSignal): Promise<{ status: numbe
   try {
     if (signal.aborted) throw new DOMException("Request cancelled.", "AbortError");
     const response = await withDeadline(
-      apiReadCatalog(fetchController.signal),
+      segment ? apiReadCatalogSegment(segment, fetchController.signal) : apiReadCatalog(fetchController.signal),
       HEADER_TIMEOUT_MS,
       "Не удалось получить ответ для коллекции. Попробуйте ещё раз.",
       abortFetch,
@@ -82,6 +86,117 @@ async function loadCatalog(signal: AbortSignal): Promise<{ status: number; paylo
   }
 }
 
+const COMPOSITION_SECTIONS = ["beauty", "inspiration", "home"] as const;
+const SEGMENT_TIMEOUT_MS = 8_000;
+
+function segmentFailure(error: unknown, stage: string): Error {
+  if (error instanceof CatalogAccessError) return error;
+  if (error instanceof CatalogHttpError) return new Error(`${stage}: ошибка сервера. Попробуйте ещё раз позже.`);
+  const causes = error instanceof AggregateError ? error.errors as unknown[] : [error];
+  const incomplete = causes.some(cause => cause instanceof SyntaxError || cause instanceof RangeError || cause instanceof CatalogIntegrityError);
+  const timedOut = causes.some(cause => cause instanceof Error && /timeout|timed out|секунд|лимит времени|превысила/i.test(cause.message));
+  const kind = incomplete ? "неполный ответ" : timedOut ? "тайм-аут" : "сбой сети";
+  return new Error(`${stage}: ${kind}. Попробуйте ещё раз.`);
+}
+
+/** Race two browser transports for a small private segment, then stop the loser. */
+async function readSegment(segment: CatalogSegment, signal: AbortSignal): Promise<{ status: number; payload: CatalogPayload | null }> {
+  const xhrController = new AbortController();
+  const fetchController = new AbortController();
+  const access = catalogAccessSnapshot();
+  const stop = () => { xhrController.abort(); fetchController.abort(); };
+  signal.addEventListener("abort", stop, { once: true });
+  if (signal.aborted) { stop(); throw new DOMException("Request cancelled.", "AbortError"); }
+  const validPayload = (payload: CatalogPayload | null) => !!payload && typeof payload.ownerPrivacy === "boolean" &&
+    (segment.segment === "items" ? isPlausibleCatalogPage<WishItem>(payload, segment.offset ?? 0, segment.limit ?? CATALOG_PAGE_SIZE)
+      : !!parseComposition(payload.composition));
+  try {
+    return await firstValidCatalogResponse(
+      apiGetCatalogSegmentViaXhr<CatalogPayload>(segment, xhrController.signal, SEGMENT_TIMEOUT_MS),
+      () => readCatalogViaFetch(fetchController.signal, segment),
+      validPayload,
+      () => invalidateConfirmedCatalogAccess(access),
+      signal,
+    );
+  } catch (error) {
+    if (error instanceof CatalogTransportAccessError) throw new CatalogAccessError(error.message);
+    if (error instanceof CatalogTransportClientError) throw new CatalogHttpError(error.message);
+    throw error;
+  } finally {
+    signal.removeEventListener("abort", stop);
+    stop();
+  }
+}
+
+function requireSegment(result: { status: number; payload: CatalogPayload | null }): CatalogPayload {
+  if (result.status === 401 || result.status === 403) throw new CatalogAccessError("Access required.");
+  if (result.status < 200 || result.status >= 300) throw new CatalogHttpError(`Catalog segment returned HTTP ${result.status}.`);
+  if (!result.payload) throw new SyntaxError("Incomplete private catalog segment.");
+  return result.payload;
+}
+
+async function loadSegmentedItems(signal: AbortSignal): Promise<{ status: number; payload: CatalogPayload }> {
+  try {
+    const result = await collectCatalogPages<WishItem>(async (offset, part, totalParts) => {
+      const stage = `Товары, часть ${part}/${totalParts ?? "?"}`;
+      try {
+        const payload = await retryCatalog(
+          async () => requireSegment(await readSegment({ segment: "items", offset, limit: CATALOG_PAGE_SIZE }, signal)),
+          signal,
+          [250],
+        );
+        return payload as CatalogItemPage<WishItem>;
+      } catch (error) {
+        if (signal.aborted || error instanceof CatalogAccessError) throw error;
+        throw segmentFailure(error, stage);
+      }
+    });
+    return { status: 200, payload: result };
+  } catch (error) {
+    if (error instanceof CatalogIntegrityError) throw segmentFailure(error, `Товары, часть ${error.part}/${error.totalParts}`);
+    throw error;
+  }
+}
+
+function activeCompositionViewport(): "mobile" | "desktop" {
+  const shell = document.querySelector<HTMLElement>(".wishlist-shell");
+  return (shell?.clientWidth ?? window.innerWidth) <= 480 ? "mobile" : "desktop";
+}
+
+/** Preserve the other viewport during refresh. Drop removed layouts only on a complete read. */
+function mergeComposition(first: CompositionDocument | null, second: CompositionDocument | null, replace?: "desktop" | "mobile"): CompositionDocument | null {
+  const sections: CompositionDocument["sections"] = {};
+  for (const section of COMPOSITION_SECTIONS) {
+    const merged = { ...first?.sections[section] };
+    if (replace) delete merged[replace];
+    Object.assign(merged, second?.sections[section]);
+    if (Object.keys(merged).length) sections[section] = merged;
+  }
+  return parseComposition({ version: 1, sections });
+}
+
+async function loadSegmentedComposition(signal: AbortSignal, ownerPrivacy: boolean, viewport: "mobile" | "desktop"): Promise<{ composition: CompositionDocument | null; issue: string | null }> {
+  const results = await Promise.allSettled(COMPOSITION_SECTIONS.map(async section => {
+    const payload = requireSegment(await readSegment({ segment: "composition", section, viewport }, signal));
+    if (payload.ownerPrivacy !== ownerPrivacy) throw new CatalogIntegrityError(1, 1);
+    const document = parseComposition(payload.composition);
+    if (!document) throw new SyntaxError("Invalid composition segment.");
+    return { section, layout: document.sections[section] };
+  }));
+  const accessFailure = results.find(result => result.status === "rejected" && result.reason instanceof CatalogAccessError);
+  if (accessFailure?.status === "rejected") throw accessFailure.reason;
+  const sections: CompositionDocument["sections"] = {};
+  let issue: string | null = null;
+  results.forEach((result, index) => {
+    if (result.status === "fulfilled") {
+      if (result.value.layout) sections[result.value.section] = result.value.layout;
+    } else if (!issue && !signal.aborted) {
+      issue = segmentFailure(result.reason, `Оформление, ${COMPOSITION_SECTIONS[index]}`).message;
+    }
+  });
+  return { composition: parseComposition({ version: 1, sections }), issue };
+}
+
 async function readJson<T>(response: Response): Promise<T & ApiError> {
   try {
     return (await response.json()) as T & ApiError;
@@ -93,7 +208,7 @@ async function readJson<T>(response: Response): Promise<T & ApiError> {
 
 export function WishlistApp() {
   const [items, setItems] = useState<WishItem[]>([]);
-  const [accessRequired, setAccessRequired] = useState(false);
+  const [accessRequired, setAccessRequired] = useState(() => !isPrivatePreview() && !catalogAccessSnapshot().accessToken);
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState("");
   const [selected, setSelected] = useState<WishItem | null>(null);
@@ -101,6 +216,7 @@ export function WishlistApp() {
   const [composition, setComposition] = useState<CompositionDocument | null>(null);
   const activeRequest = useRef<AbortController | null>(null);
   const lastPassiveRefresh = useRef(0);
+  const lastLoadIssue = useRef("");
 
   const loadItems = useCallback(async (silent = false) => {
     activeRequest.current?.abort();
@@ -108,7 +224,8 @@ export function WishlistApp() {
     activeRequest.current = controller;
     if (!silent) { setNotice(""); setLoading(true); }
     try {
-      const { status, payload } = await loadCatalog(controller.signal);
+      if (!isPrivatePreview() && !catalogAccessSnapshot().accessToken) throw new CatalogAccessError("Access required.");
+      const { status, payload } = await (isPrivatePreview() ? loadCatalog(controller.signal) : loadSegmentedItems(controller.signal));
       if (controller.signal.aborted) return;
       if (status === 401 || status === 403) {
         throw new CatalogAccessError("Access required.");
@@ -118,6 +235,9 @@ export function WishlistApp() {
       if (status < 200 || status >= 300) throw new CatalogHttpError(payload.message || payload.error || `Не удалось загрузить коллекцию (${status}).`);
       if (!Array.isArray(payload.items)) throw new Error("Коллекция пришла не полностью. Попробуйте загрузить её ещё раз.");
       const incomingItems = rememberSignedImageUrls(payload.items);
+      const previousIssue = lastLoadIssue.current;
+      lastLoadIssue.current = "";
+      if (previousIssue) setNotice(current => current === previousIssue ? "" : current);
       setItems(previous => {
         const byId = new Map(previous.map(item => [item.id, item]));
         return incomingItems.map(item => {
@@ -127,27 +247,48 @@ export function WishlistApp() {
         });
       });
       setOwnerPrivacy(payload.ownerPrivacy === true);
-      setComposition(parseComposition(payload.composition));
+      if (isPrivatePreview()) setComposition(parseComposition(payload.composition));
       setAccessRequired(false);
+      if (!isPrivatePreview()) {
+        setLoading(false);
+        const viewport = activeCompositionViewport();
+        const result = await loadSegmentedComposition(controller.signal, payload.ownerPrivacy === true, viewport);
+        if (controller.signal.aborted) return;
+        if (result.issue) {
+          lastLoadIssue.current = `${result.issue} Товары доступны.`;
+          setNotice(lastLoadIssue.current);
+          setComposition(previous => mergeComposition(previous, result.composition));
+        } else {
+          setComposition(previous => mergeComposition(previous, result.composition, viewport));
+        }
+        const otherViewport = viewport === "mobile" ? "desktop" : "mobile";
+        const other = await loadSegmentedComposition(controller.signal, payload.ownerPrivacy === true, otherViewport);
+        if (controller.signal.aborted) return;
+        setComposition(previous => mergeComposition(previous, other.composition, other.issue ? undefined : otherViewport));
+      }
       return;
     } catch (error) {
       if (!controller.signal.aborted && error instanceof CatalogAccessError) {
         clearImageUrlCache();
         setAccessRequired(true);
+        setSelected(null);
         setItems([]);
         setComposition(null);
-      } else if (!controller.signal.aborted && !silent) {
-        setNotice(error instanceof Error ? error.message : "Не удалось загрузить коллекцию");
+      } else if (!controller.signal.aborted) {
+        lastLoadIssue.current = error instanceof Error ? error.message : "Не удалось загрузить коллекцию";
+        setNotice(lastLoadIssue.current);
       }
     } finally {
       if (activeRequest.current === controller) {
         activeRequest.current = null;
         if (!controller.signal.aborted) setLoading(false);
+        controller.abort();
       }
     }
   }, []);
 
   useEffect(() => {
+    if (!isPrivatePreview() && !catalogAccessSnapshot().accessToken) return () => activeRequest.current?.abort();
     const timer = window.setTimeout(() => { void loadItems(); }, 0);
     return () => { window.clearTimeout(timer); activeRequest.current?.abort(); };
   }, [loadItems]);
@@ -160,10 +301,12 @@ export function WishlistApp() {
       void loadItems(true);
     };
     const timer = window.setInterval(refreshVisible, 60000);
+    window.addEventListener("online", refreshVisible);
     window.addEventListener("focus", refreshVisible);
     document.addEventListener("visibilitychange", refreshVisible);
     return () => {
       window.clearInterval(timer);
+      window.removeEventListener("online", refreshVisible);
       window.removeEventListener("focus", refreshVisible);
       document.removeEventListener("visibilitychange", refreshVisible);
     };
@@ -197,14 +340,14 @@ export function WishlistApp() {
         <div className="collection-sections collage-sections">
           {categories.map(([category, categoryItems]) => <section className="collection-section" id={categoryAnchor(category)} key={category} aria-labelledby={"heading-" + categoryAnchor(category)}>
             <header className="collection-section__header"><h2 id={"heading-" + categoryAnchor(category)}>{category}</h2><span aria-hidden="true" /></header>
-            <PublicCompositionCanvas items={categoryItems} category={category} composition={composition} ownerPrivacy={ownerPrivacy} onReserve={setSelected} onChanged={() => loadItems(true)} onNotice={setNotice} />
+            <PublicCompositionCanvas items={categoryItems} category={category} composition={composition} ownerPrivacy={ownerPrivacy} onReserve={setSelected} onConfirmed={(itemId, action) => setItems(previous => previous.map(item => item.id === itemId ? applyConfirmedReservationAction(item, action) : item))} onChanged={() => loadItems(true)} onNotice={setNotice} />
           </section>)}
         </div>
       )}
 
       {notice && items.length > 0 && <ViewportLayer><div className="toast" role="status" aria-live="polite">{notice}<button type="button" onClick={() => setNotice("")} aria-label="Закрыть">×</button></div></ViewportLayer>}
       <footer className="site-footer"><span aria-hidden="true">✧</span><p>Спасибо, что выбираете с вниманием.</p><a href="#/studio">Личное пространство</a></footer>
-      {selected && !ownerPrivacy && <ReservationDialog item={selected} onClose={() => setSelected(null)} onReserved={async message => { setNotice(message); setSelected(null); await loadItems(true); }} />}
+      {selected && !ownerPrivacy && <ReservationDialog item={selected} onClose={() => setSelected(null)} onConfirmed={quantity => setItems(previous => previous.map(item => item.id === selected.id ? applyConfirmedReservation(item, quantity) : item))} onReserved={async message => { setNotice(message); setSelected(null); await loadItems(true); }} />}
     </main>
   );
 }
@@ -243,10 +386,12 @@ function AccessGate({ onUnlocked }: { onUnlocked: () => Promise<void> }) {
 function ReservationDialog({
   item,
   onClose,
+  onConfirmed,
   onReserved,
 }: {
   item: WishItem;
   onClose: () => void;
+  onConfirmed: (quantity: number) => void;
   onReserved: (message: string) => Promise<void>;
 }) {
   const [email, setEmail] = useState("");
@@ -267,8 +412,9 @@ function ReservationDialog({
     ) {
       return;
     }
-    onClose();
-  }, [cancelUrl, onClose]);
+    if (cancelUrl) void onReserved("Бронь сохранена. Обновляю витрину.");
+    else onClose();
+  }, [cancelUrl, onClose, onReserved]);
 
   useEffect(() => {
     function closeOnEscape(event: KeyboardEvent) {
@@ -302,6 +448,7 @@ function ReservationDialog({
               : "Не удалось сохранить бронь"),
         );
       }
+      onConfirmed(quantity);
       const link = payload.cancelUrl || payload.cancellationUrl || "";
       if (link) {
         setCancelUrl(link);

@@ -5,6 +5,7 @@ import { createEditorialScenes } from "@/lib/composition";
 import { imageLayoutIdentity } from "@/lib/image-identity";
 import { categoryKey, clampImage, clampLabel, cloneLayout, moveSelections, resolveLabelHeights, rotateImage, scaleImage, type CanvasLayout, type CompositionDocument, type CompositionSelection, type LabelPlacement } from "@/lib/free-composition";
 import type { WishItem } from "@/lib/wish-item";
+import type { ConfirmedReservationAction } from "@/lib/confirmed-reservation";
 import { EditorialCluster } from "./editorial-cluster";
 import { WishCard } from "./wish-card";
 import "./composition-editor-canvas.css";
@@ -24,6 +25,7 @@ export type CompositionCanvasProps = {
   selections?: readonly CompositionSelection[];
   ownerPrivacy: boolean;
   onReserve: (item: WishItem) => void;
+  onConfirmed: (itemId: string, action: ConfirmedReservationAction) => void;
   onChanged: () => Promise<void>;
   onNotice: (message: string) => void;
 };
@@ -130,7 +132,7 @@ type Gesture = {
 };
 
 export function CompositionCanvas(props: CompositionCanvasProps) {
-  const { items, category, editor = false, layout, selections = [], ownerPrivacy, onReserve, onChanged, onNotice } = props;
+  const { items, category, editor = false, layout, selections = [], ownerPrivacy, onReserve, onConfirmed, onChanged, onNotice } = props;
   const hostRef = useRef<HTMLDivElement>(null);
   const planeRef = useRef<HTMLDivElement>(null);
   const flowRef = useRef<HTMLDivElement>(null);
@@ -401,7 +403,7 @@ export function CompositionCanvas(props: CompositionCanvasProps) {
     onPointerDownCapture={startGesture} onPointerMove={moveGesture} onPointerUp={event => { if (gesture.current?.pointerId === event.pointerId) finishGesture(); }} onPointerCancel={event => { if (gesture.current?.pointerId === event.pointerId) finishGesture(true); }} onLostPointerCapture={event => { if (gesture.current?.pointerId === event.pointerId) finishGesture(true); }} onKeyDownCapture={keyboard}
     onClickCapture={editor ? event => { event.preventDefault(); event.stopPropagation(); } : undefined}>
     {renderLayout ? <div ref={planeRef} className="editorial-scene editorial-scene--v5 composition-canvas__plane" data-ready="true" style={{ width: renderLayout.width, height: renderLayout.height, transform: `scale(${scale})`, "--composition-logical-width": `${renderLayout.width}px` } as CSSProperties}>
-      {scenes.flatMap(scene => scene.items.map((item, slot) => <WishCard key={item.id} item={item} index={items.indexOf(item)} slot={slot} editor={editor} placement={renderLayout.items[item.id]} hero={scene.layout === "hero"} ownerPrivacy={ownerPrivacy} onReserve={() => onReserve(item)} onChanged={onChanged} onNotice={onNotice} />))}
+      {scenes.flatMap(scene => scene.items.map((item, slot) => <WishCard key={item.id} item={item} index={items.indexOf(item)} slot={slot} editor={editor} placement={renderLayout.items[item.id]} hero={scene.layout === "hero"} ownerPrivacy={ownerPrivacy} onReserve={() => onReserve(item)} onConfirmed={onConfirmed} onChanged={onChanged} onNotice={onNotice} />))}
       {editor && selections.map(part => {
         const placement = renderLayout.items[part.itemId];
         const box = placement?.[part.part];
@@ -415,7 +417,7 @@ export function CompositionCanvas(props: CompositionCanvasProps) {
         </div>;
       })}
     </div> : <div ref={flowRef} className="editorial-flow">
-      {scenes.map(scene => <EditorialCluster key={scene.key} scene={scene}>{scene.items.map((item, slot) => <WishCard key={item.id} item={item} index={items.indexOf(item)} slot={slot} editor={editor} ownerPrivacy={ownerPrivacy} onReserve={() => onReserve(item)} onChanged={onChanged} onNotice={onNotice} />)}</EditorialCluster>)}
+      {scenes.map(scene => <EditorialCluster key={scene.key} scene={scene}>{scene.items.map((item, slot) => <WishCard key={item.id} item={item} index={items.indexOf(item)} slot={slot} editor={editor} ownerPrivacy={ownerPrivacy} onReserve={() => onReserve(item)} onConfirmed={onConfirmed} onChanged={onChanged} onNotice={onNotice} />)}</EditorialCluster>)}
     </div>}
   </div>;
 }

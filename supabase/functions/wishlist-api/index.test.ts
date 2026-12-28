@@ -12,7 +12,7 @@ const env: RuntimeEnv = {
 const guestId = "00000000-0000-4000-8000-000000000001";
 const sample = { id: "fixture-item", title: "Fixture wish", brand: null, description: null, category: "Fixture", source_url: "https://example.test/product", image_url: null, image_storage_path: "catalog/opaque.webp", price_exact: 1499, currency: "RUB", size: null, color: null, variant: null, desired_quantity: 1, priority: 0, allow_alternatives: false, lifecycle: "active", card_size: "standard", sort_order: 1, price_checked_at: 1000, created_at: 1000, updated_at: 1000 };
 
-function fakeDb(options: { generation?: string; owner?: boolean; ownerPasswordGeneration?: string; rows?: Record<string, unknown>[]; signingError?: boolean; missingImages?: string[]; uploadError?: boolean } = {}) {
+function fakeDb(options: { generation?: string; owner?: boolean; ownerPasswordGeneration?: string; composition?: unknown; rows?: Record<string, unknown>[]; signingError?: boolean; missingImages?: string[]; uploadError?: boolean } = {}) {
   const state = { rpcNames: [] as string[], savedItems: [] as Record<string, unknown>[], priceUpdates: [] as Record<string, unknown>[], signedImages: 0, signedBatches: 0, signedPaths: [] as string[], uploads: [] as { path: string; bytes: Uint8Array; options: Record<string, unknown> }[], authCalls: 0, tables: [] as string[] };
   const rows: Record<string, unknown>[] = options.rows ?? [{ ...sample }];
   function builder(table: string) {
@@ -26,7 +26,8 @@ function fakeDb(options: { generation?: string; owner?: boolean; ownerPasswordGe
           iterations: 210000, generation: options.ownerPasswordGeneration,
         }) : null;
         return Promise.resolve({ data: table === "wishlist_settings" && filters.key === "guest_access_generation" ? { value: options.generation ?? "1" } :
-          table === "wishlist_settings" && filters.key === "owner_password_v1" && ownerPassword ? { value: ownerPassword } : null, error: null });
+          table === "wishlist_settings" && filters.key === "owner_password_v1" && ownerPassword ? { value: ownerPassword } :
+          table === "wishlist_settings" && filters.key === "composition_v1" && options.composition ? { value: JSON.stringify({ revision: "fixture-revision", composition: options.composition }), updated_at: 1000 } : null, error: null });
       },
       insert() { return Promise.resolve({ data: null, error: null }); },
       then(resolve: (result: unknown) => unknown) {
@@ -214,6 +215,86 @@ test("simple catalogue request bounds and validates its text body", async () => 
   assert.equal(wrongType.status, 415);
   assert.equal(state.rpcNames.includes("wishlist_public_items"), false);
   assert.equal(state.signedImages, 0);
+});
+test("catalogue item segments sign only the requested page and report a stable total", async () => {
+  const rows = Array.from({ length: 10 }, (_, index) => ({ ...sample, id: `page-${index}`, image_storage_path: `catalog/page-${index}.webp`, sort_order: index }));
+  const { db, state } = fakeDb({ rows }), headers = await guestHeaders();
+  const credentials = { accessToken: headers.Authorization.slice(7), guestToken: headers["X-Wishlist-Guest"] };
+  const first = await handleRequest(plainRequest("/api/items", { ...credentials, segment: "items", offset: 0, limit: 8 }), env, db);
+  assert.equal(first.status, 200);
+  assert.match(first.headers.get("Cache-Control")!, /private, no-store/u);
+  const firstPage = await first.json();
+  assert.deepEqual({ total: firstPage.total, offset: firstPage.offset, ownerPrivacy: firstPage.ownerPrivacy }, { total: 10, offset: 0, ownerPrivacy: false });
+  assert.deepEqual(firstPage.items.map((item: { id: string }) => item.id), rows.slice(0, 8).map(row => row.id));
+  assert.deepEqual(state.signedPaths, rows.slice(0, 8).map(row => row.image_storage_path));
+  const second = await handleRequest(plainRequest("/api/items", { ...credentials, segment: "items", offset: 8, limit: 8 }), env, db);
+  assert.equal(second.status, 200);
+  const secondPage = await second.json();
+  assert.equal(secondPage.total, 10);
+  assert.deepEqual(secondPage.items.map((item: { id: string }) => item.id), rows.slice(8).map(row => row.id));
+  assert.deepEqual(state.signedPaths, rows.map(row => row.image_storage_path));
+  assert.equal(state.signedBatches, 2);
+  const afterEnd = await handleRequest(plainRequest("/api/items", { ...credentials, segment: "items", offset: 16, limit: 8 }), env, db);
+  assert.equal(afterEnd.status, 200);
+  assert.deepEqual((await afterEnd.json()).items, []);
+  assert.equal(state.signedBatches, 2);
+});
+test("catalogue segments validate bounds and access before reading or signing private images", async () => {
+  const { db, state } = fakeDb(), headers = await guestHeaders();
+  const valid = { accessToken: headers.Authorization.slice(7), guestToken: headers["X-Wishlist-Guest"] };
+  for (const extra of [
+    { segment: "items", offset: -1, limit: 8 }, { segment: "items", offset: 0, limit: 9 },
+    { segment: "items", offset: 0, limit: "8" }, { segment: "items", offset: 0 },
+    { segment: "composition", section: "other" }, { segment: "composition", section: "beauty", viewport: "tablet" }, { segment: "other" },
+  ]) {
+    const response = await handleRequest(plainRequest("/api/items", { ...valid, ...extra }), env, db);
+    assert.equal(response.status, 400);
+  }
+  assert.equal(state.signedImages, 0);
+  assert.equal(state.rpcNames.includes("wishlist_public_items"), false);
+
+  const denied = fakeDb();
+  const unauthorized = await handleRequest(plainRequest("/api/items", { accessToken: "bad.token", segment: "items", offset: 0, limit: 8 }), env, denied.db);
+  assert.equal(unauthorized.status, 401);
+  assert.equal(denied.state.rpcNames.includes("wishlist_public_items"), false);
+  assert.equal(denied.state.signedImages, 0);
+});
+test("composition segments reveal only one section and filter inactive wishes for guests", async () => {
+  const placement = { image: { x: 120, y: 120, width: 100, height: 100, rotation: 0, z: 1 }, label: { x: 20, y: 20, width: 100, height: 40, z: 2 } };
+  const layout = { width: 400, height: 400, items: { "fixture-item": placement, "archived-item": placement } };
+  const composition = { version: 1, sections: { beauty: { desktop: layout }, home: { mobile: { width: 400, height: 400, items: {} } } } };
+  const rows = [{ ...sample }, { ...sample, id: "archived-item", lifecycle: "received" }];
+  const { db, state } = fakeDb({ rows, composition }), headers = await guestHeaders();
+  const credentials = { accessToken: headers.Authorization.slice(7), guestToken: headers["X-Wishlist-Guest"] };
+  const response = await handleRequest(plainRequest("/api/items", { ...credentials, segment: "composition", section: "beauty" }), env, db);
+  assert.equal(response.status, 200);
+  const guest = await response.json();
+  assert.equal(guest.ownerPrivacy, false);
+  assert.deepEqual(Object.keys(guest.composition.sections), ["beauty"]);
+  assert.deepEqual(Object.keys(guest.composition.sections.beauty.desktop.items), ["fixture-item"]);
+  assert.equal(state.signedImages, 0);
+  assert.equal(state.rpcNames.includes("wishlist_public_items"), false);
+
+  const mobile = await handleRequest(plainRequest("/api/items", { ...credentials, segment: "composition", section: "beauty", viewport: "mobile" }), env, db);
+  assert.equal(mobile.status, 200);
+  assert.deepEqual((await mobile.json()).composition, { version: 1, sections: { beauty: {} } });
+  const desktop = await handleRequest(plainRequest("/api/items", { ...credentials, segment: "composition", section: "beauty", viewport: "desktop" }), env, db);
+  assert.equal(desktop.status, 200);
+  assert.deepEqual(Object.keys((await desktop.json()).composition.sections.beauty), ["desktop"]);
+
+  const empty = await handleRequest(plainRequest("/api/items", { ...credentials, segment: "composition", section: "inspiration" }), env, db);
+  assert.equal(empty.status, 200);
+  assert.deepEqual((await empty.json()).composition, { version: 1, sections: {} });
+
+  const owner = fakeDb({ rows, composition, ownerPasswordGeneration: "owner-v1" });
+  const issued = Math.floor(Date.now() / 1000);
+  const ownerToken = await signToken({ v: 1, purpose: "owner", aud: "private-wishlist", generation: "owner-v1", iat: issued, exp: issued + 3600 }, env.WISHLIST_SESSION_SECRET!);
+  const privateResponse = await handleRequest(plainRequest("/api/items", { accessToken: ownerToken, segment: "composition", section: "beauty" }), env, owner.db);
+  assert.equal(privateResponse.status, 200);
+  const privateView = await privateResponse.json();
+  assert.equal(privateView.ownerPrivacy, true);
+  assert.deepEqual(Object.keys(privateView.composition.sections.beauty.desktop.items), ["fixture-item", "archived-item"]);
+  assert.equal(owner.state.signedImages, 0);
 });
 test("guest sees status; a rotated generation invalidates access before signing images", async () => {
   const { db, state } = fakeDb();
