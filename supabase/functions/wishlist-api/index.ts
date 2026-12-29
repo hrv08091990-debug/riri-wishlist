@@ -557,6 +557,7 @@ export async function handleRequest(request: Request, env: RuntimeEnv, injectedD
       const input = await body(request, 32 * 1024);
       const segment = input.segment;
       const allowed = segment === undefined ? ["accessToken", "guestToken"]
+        : segment === "snapshot" ? ["accessToken", "guestToken", "segment"]
         : segment === "items" || segment === "index" ? ["accessToken", "guestToken", "segment", "offset", "limit"]
         : segment === "images" ? ["accessToken", "guestToken", "segment", "ids"]
         : segment === "composition" ? ["accessToken", "guestToken", "segment", "section", "viewport"] : null;
@@ -567,6 +568,12 @@ export async function handleRequest(request: Request, env: RuntimeEnv, injectedD
     const ctx = await context(request, env, db, credentials);
     if (route === "/api/items" && (request.method === "GET" || request.method === "POST")) {
       mustAccess(ctx);
+      if (catalogInput?.segment === "snapshot") {
+        const rows = (await listItemRows(db, ctx)).filter(row => row.lifecycle === "active");
+        if (rows.length > 300) throw new ApiError(413, "CATALOG_TOO_LARGE", "В коллекции больше 300 желаний");
+        const items = rows.map(row => indexView(row, Boolean(ctx.owner)));
+        return json({ items, total: rows.length, offset: 0, ownerPrivacy: Boolean(ctx.owner) }, headers);
+      }
       if (catalogInput?.segment === "index") {
         const offset = catalogIndex(catalogInput.offset, 0, 10000), limit = catalogIndex(catalogInput.limit, 1, 16);
         const rows = (await listItemRows(db, ctx)).filter(row => row.lifecycle === "active");

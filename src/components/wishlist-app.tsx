@@ -11,12 +11,12 @@ import {
 import { ViewportLayer } from "@/components/viewport-layer";
 import { apiFetch, apiGetCatalogSegmentViaXhr, apiGetItemsViaXhr, apiReadCatalog, apiReadCatalogSegment, apiUnlockGuest, catalogAccessSnapshot, invalidateConfirmedCatalogAccess, type CatalogSegment } from "@/lib/api";
 import { configurationError, supabaseUrl } from "@/lib/supabase";
-import { CatalogAccessError, CatalogHttpError } from "@/lib/catalog-retry";
+import { CatalogAccessError, CatalogHttpError, retryCatalog } from "@/lib/catalog-retry";
 import { assetUrl, isPrivatePreview } from "@/lib/assets";
 import { clearImageUrlCache, rememberSignedImageUrls, reusableSignedImageUrl } from "@/lib/image-identity";
 import { readCompleteJson } from "@/lib/read-complete-json";
 import { withDeadline } from "@/lib/catalog-header-fallback";
-import { CATALOG_PAGE_SIZE, CatalogIntegrityError, collectCatalogPages, isPlausibleCatalogPage, readAdaptivePage, type CatalogItemPage } from "@/lib/catalog-segments";
+import { CATALOG_PAGE_SIZE, CatalogIntegrityError, collectCatalogPages, isCatalogSnapshot, isPlausibleCatalogPage, readAdaptivePage, type CatalogItemPage, type CatalogProgress } from "@/lib/catalog-segments";
 import { hydrateCatalogImages, loadMissingImages, mergeCatalogImages, validImageBatch, type CatalogImage } from "@/lib/catalog-images";
 import { CatalogTransportAccessError, CatalogTransportClientError, firstValidCatalogResponse } from "@/lib/catalog-transport";
 import { applyConfirmedReservation, applyConfirmedReservationAction } from "@/lib/confirmed-reservation";
@@ -108,9 +108,11 @@ async function readSegment(segment: CatalogSegment, signal: AbortSignal): Promis
   const stop = () => { xhrController.abort(); fetchController.abort(); };
   signal.addEventListener("abort", stop, { once: true });
   if (signal.aborted) { stop(); throw new DOMException("Request cancelled.", "AbortError"); }
-  const timeout = segment.segment === "index" && segment.limit === CATALOG_PAGE_SIZE ? 4000 : SEGMENT_TIMEOUT_MS;
+  const timeout = segment.segment === "snapshot" ? 2200 :
+    segment.segment === "index" && segment.limit === CATALOG_PAGE_SIZE ? 4000 : SEGMENT_TIMEOUT_MS;
   const validPayload = (payload: CatalogPayload | null) => {
     if (!payload || typeof payload.ownerPrivacy !== "boolean") return false;
+    if (segment.segment === "snapshot") return isCatalogSnapshot<WishItem>(payload);
     if (segment.segment === "composition") return !!parseComposition(payload.composition);
     if (segment.segment === "images") return validImageBatch(payload.images, segment.ids);
     return isPlausibleCatalogPage<WishItem>(payload, segment.offset, segment.limit);
@@ -140,20 +142,29 @@ function requireSegment(result: { status: number; payload: CatalogPayload | null
   return result.payload;
 }
 
-async function loadSegmentedItems(signal: AbortSignal): Promise<{ status: number; payload: CatalogPayload }> {
+async function loadSegmentedItems(signal: AbortSignal, onProgress?: (progress: CatalogProgress<WishItem>) => void): Promise<{ status: number; payload: CatalogPayload }> {
+  // One database read on a healthy connection; a slow or unsupported snapshot
+  // falls back to independent pages without changing the current credentials.
+  try {
+    const snapshot = requireSegment(await readSegment({ segment: "snapshot" }, signal));
+    return { status: 200, payload: snapshot };
+  } catch (error) {
+    if (signal.aborted || error instanceof CatalogAccessError) throw error;
+  }
   try {
     const result = await collectCatalogPages<WishItem>(async (offset, part, totalParts) => {
       const stage = totalParts ? `Товары, часть ${part}/${totalParts}` : "Начало загрузки списка";
       try {
-        return await readAdaptivePage<WishItem>(offset, async (start, limit) => {
+        const read = () => readAdaptivePage<WishItem>(offset, async (start, limit) => {
           const result = await readSegment({ segment: "index", offset: start, limit }, signal);
           return requireSegment(result) as CatalogItemPage<WishItem>;
         }, signal);
+        return await retryCatalog(read, signal, part === 1 ? [] : [800, 2500]);
       } catch (error) {
         if (signal.aborted || error instanceof CatalogAccessError) throw error;
         throw segmentFailure(error, stage);
       }
-    });
+    }, CATALOG_PAGE_SIZE, onProgress);
     return { status: 200, payload: result };
   } catch (error) {
     if (error instanceof CatalogIntegrityError) throw segmentFailure(error, `Товары, часть ${error.part}/${error.totalParts}`);
@@ -217,18 +228,82 @@ export function WishlistApp() {
   const [selected, setSelected] = useState<WishItem | null>(null);
   const [ownerPrivacy, setOwnerPrivacy] = useState(false);
   const [composition, setComposition] = useState<CompositionDocument | null>(null);
+  const [partial, setPartial] = useState<{ count: number; total: number; stalled: boolean } | null>(null);
+  const [photoBatch, setPhotoBatch] = useState<{ items: WishItem[]; privacy: boolean; partial: boolean } | null>(null);
+  const partialPhotos = useRef(new Map<string, CatalogImage>());
   const activeRequest = useRef<AbortController | null>(null);
   const lastPassiveRefresh = useRef(0);
   const lastLoadIssue = useRef("");
+
+  const lockCollection = useCallback(() => {
+    activeRequest.current?.abort();
+    clearImageUrlCache();
+    partialPhotos.current.clear();
+    setAccessRequired(true);
+    setSelected(null);
+    setItems([]);
+    setComposition(null);
+    setPartial(null);
+    setPhotoBatch(null);
+    setLoading(false);
+  }, []);
+
+  // Photos also load for a partial list. Coalesce fast arrivals, and do not
+  // replace the session's complete photo cache with a partial one.
+  useEffect(() => {
+    if (!photoBatch) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const timer = window.setTimeout(() => {
+      let cached = photoBatch.items;
+      void loadMissingImages(cached, photoBatch.privacy, signal,
+        async ids => requireSegment(await readSegment({ segment: "images", ids }, signal)),
+        images => {
+          if (signal.aborted) return;
+          if (photoBatch.partial) {
+            for (const image of images) partialPhotos.current.set(image.id, image);
+          } else {
+            cached = rememberSignedImageUrls(mergeCatalogImages(cached, images, supabaseUrl));
+          }
+          setItems(previous => mergeCatalogImages(previous, images, supabaseUrl));
+        }).catch(error => {
+          if (!signal.aborted && error instanceof CatalogAccessError) lockCollection();
+        });
+    }, photoBatch.partial ? 180 : 0);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [photoBatch, lockCollection]);
 
   const loadItems = useCallback(async (silent = false) => {
     activeRequest.current?.abort();
     const controller = new AbortController();
     activeRequest.current = controller;
-    if (!silent) { setNotice(""); setLoading(true); }
+    if (!silent) { partialPhotos.current.clear(); setNotice(""); setPartial(null); setLoading(true); }
+    const withPhotos = (rows: WishItem[]) => {
+      const hydrated = hydrateCatalogImages(rows, supabaseUrl);
+      return partialPhotos.current.size
+        ? mergeCatalogImages(hydrated, [...partialPhotos.current.values()], supabaseUrl)
+        : hydrated;
+    };
+    let showedPartial = false;
+    const showProgress = (progress: CatalogProgress<WishItem>) => {
+      if (controller.signal.aborted) return;
+      showedPartial = true;
+      const received = withPhotos(progress.items);
+      setItems(previous => {
+        const byId = new Map(previous.map(item => [item.id, item]));
+        // Accepted pages arrive once. Keep any intervening confirmed actions
+        // and signed photos when a delayed page is inserted before them.
+        return received.map(item => byId.get(item.id) ?? item);
+      });
+      setOwnerPrivacy(progress.ownerPrivacy);
+      setAccessRequired(false);
+      setLoading(false);
+      setPartial({ count: received.length, total: progress.total, stalled: false });
+      setPhotoBatch({ items: received, privacy: progress.ownerPrivacy, partial: true });
+    };
     try {
       if (!isPrivatePreview() && !catalogAccessSnapshot().accessToken) throw new CatalogAccessError("Access required.");
-      const { status, payload } = await (isPrivatePreview() ? loadCatalog(controller.signal) : loadSegmentedItems(controller.signal));
+      const { status, payload } = await (isPrivatePreview() ? loadCatalog(controller.signal) : loadSegmentedItems(controller.signal, silent ? undefined : showProgress));
       if (controller.signal.aborted) return;
       if (status === 401 || status === 403) {
         throw new CatalogAccessError("Access required.");
@@ -237,7 +312,9 @@ export function WishlistApp() {
       if (!payload) throw new Error("Не удалось прочитать ответ сервера. Попробуйте ещё раз.");
       if (status < 200 || status >= 300) throw new CatalogHttpError(payload.message || payload.error || `Не удалось загрузить коллекцию (${status}).`);
       if (!Array.isArray(payload.items)) throw new Error("Коллекция пришла не полностью. Попробуйте загрузить её ещё раз.");
-      const incomingItems = rememberSignedImageUrls(hydrateCatalogImages(payload.items, supabaseUrl));
+      const incomingItems = rememberSignedImageUrls(withPhotos(payload.items));
+      partialPhotos.current.clear();
+      setPartial(null);
       const previousIssue = lastLoadIssue.current;
       lastLoadIssue.current = "";
       if (previousIssue) setNotice(current => current === previousIssue ? "" : current);
@@ -257,6 +334,7 @@ export function WishlistApp() {
         setLoading(false);
         const viewport = activeCompositionViewport();
         const privacy = payload.ownerPrivacy === true;
+        setPhotoBatch({ items: incomingItems, privacy, partial: false });
         const layouts = async () => {
           const result = await loadSegmentedComposition(controller.signal, privacy, viewport);
           if (controller.signal.aborted) return;
@@ -270,24 +348,14 @@ export function WishlistApp() {
           if (controller.signal.aborted) return;
           setComposition(previous => mergeComposition(previous, other.composition, other.issue ? undefined : otherViewport));
         };
-        let cached = incomingItems;
-        const photos = loadMissingImages(incomingItems, privacy, controller.signal,
-          async ids => requireSegment(await readSegment({ segment: "images", ids }, controller.signal)),
-          images => {
-            if (controller.signal.aborted) return;
-            cached = rememberSignedImageUrls(mergeCatalogImages(cached, images, supabaseUrl));
-            setItems(previous => mergeCatalogImages(previous, images, supabaseUrl));
-          });
-        await Promise.all([photos, layouts()]);
+        await layouts();
       }
       return;
     } catch (error) {
       if (!controller.signal.aborted && error instanceof CatalogAccessError) {
-        clearImageUrlCache();
-        setAccessRequired(true);
-        setSelected(null);
-        setItems([]);
-        setComposition(null);
+        lockCollection();
+      } else if (!controller.signal.aborted && showedPartial) {
+        setPartial(current => current && { ...current, stalled: true });
       } else if (!controller.signal.aborted) {
         lastLoadIssue.current = error instanceof Error ? error.message : "Не удалось загрузить коллекцию";
         setNotice(lastLoadIssue.current);
@@ -299,7 +367,7 @@ export function WishlistApp() {
         controller.abort();
       }
     }
-  }, []);
+  }, [lockCollection]);
 
   useEffect(() => {
     if (!isPrivatePreview() && !catalogAccessSnapshot().accessToken) return () => activeRequest.current?.abort();
@@ -348,6 +416,9 @@ export function WishlistApp() {
 
       <div className="collection-note">
         {ownerPrivacy ? <p>Кнопки показаны как для гостей. Выбранные подарки скрыты — сюрприз сохранён. <a href="#/studio">Управление коллекцией</a></p> : <p>Выберите желание и погасите над ним свет —<br />пусть оно останется вашим маленьким секретом.</p>}
+        {partial && <p role="status">Загружено {partial.count} из {partial.total}. {partial.stalled
+          ? <button type="button" onClick={() => void loadItems(true)}>Загрузить остальные</button>
+          : "Загружаю остальные…"}</p>}
       </div>
 
       {loading ? <LoadingCollection /> : items.length === 0 ? <EmptyCollection notice={notice} onRetry={() => { setNotice(""); void loadItems(); }} /> : (

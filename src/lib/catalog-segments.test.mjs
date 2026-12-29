@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { CatalogAccessError, CatalogHttpError } from "./catalog-retry.ts";
-import { CATALOG_PAGE_SIZE, CatalogIntegrityError, collectCatalogPages, inBatches, isPlausibleCatalogPage, readAdaptivePage } from "./catalog-segments.ts";
+import { CATALOG_PAGE_SIZE, CatalogIntegrityError, collectCatalogPages, inBatches, isCatalogSnapshot, isPlausibleCatalogPage, readAdaptivePage } from "./catalog-segments.ts";
 
 const rows = Array.from({ length: 31 }, (_, index) => ({ id: `item-${index}` }));
 const load = async (offset) => ({ items: rows.slice(offset, offset + CATALOG_PAGE_SIZE), total: rows.length, offset, ownerPrivacy: false });
@@ -54,6 +54,66 @@ const page = (offset, limit) => ({
   items: collection.slice(offset, offset + limit), total: collection.length, offset, ownerPrivacy: false,
 });
 const bothTimedOut = () => new AggregateError([new Error("XHR timeout"), new Error("Fetch timeout")]);
+
+test("a snapshot must contain exactly the full bounded set of unique cards with privacy metadata", () => {
+  const full = page(0, 39);
+  assert.equal(isCatalogSnapshot(full), true);
+  assert.equal(isCatalogSnapshot({ ...full, ownerPrivacy: true, items: [], total: 0 }), true);
+  const many = Array.from({ length: 301 }, (_, i) => ({ id: `item-${i}` }));
+  assert.equal(isCatalogSnapshot({ ...full, items: many.slice(0, 300), total: 300 }), true);
+  for (const invalid of [
+    null, page(0, 8), { ...full, offset: 1 }, { ...full, ownerPrivacy: "false" },
+    { ...full, total: "39" }, { ...full, items: many, total: 301 },
+    ...[collection[1], { id: "" }, { id: 1 }, null].map(item => ({ ...full, items: [item, ...collection.slice(1)] })),
+  ]) assert.equal(isCatalogSnapshot(invalid), false);
+});
+
+function pauseSecondPage() {
+  let release, fail;
+  const second = new Promise((resolve, reject) => { release = () => resolve(page(8, 8)); fail = reject; });
+  const progress = [];
+  const done = collectCatalogPages(async offset => offset === 8 ? second : page(offset, 8), 8, value => progress.push(value));
+  return { done, progress, release, fail };
+}
+const withoutSecond = [...collection.slice(0, 8), ...collection.slice(16)];
+
+test("progress shows 31 ordered unique wishes before the second page and the result restores all 39", async () => {
+  const { done, progress, release } = pauseSecondPage();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(progress[0], { items: collection.slice(0, 8), ownerPrivacy: false, total: 39 });
+  assert.deepEqual(progress.at(-1), { items: withoutSecond, ownerPrivacy: false, total: 39 });
+  release();
+  assert.deepEqual(await done, { items: collection, ownerPrivacy: false });
+});
+
+test("a failed second page does not erase previously verified progress", async () => {
+  const { done, progress, fail } = pauseSecondPage();
+  await new Promise(resolve => setImmediate(resolve));
+  const before = structuredClone(progress.at(-1));
+  assert.deepEqual(before, { items: withoutSecond, ownerPrivacy: false, total: 39 });
+  const error = new Error("timeout");
+  fail(error);
+  await assert.rejects(done, failure => failure === error);
+  assert.deepEqual(progress.at(-1), before);
+});
+
+test("progress never exposes pages with changed totals, mixed privacy or duplicate wishes", async () => {
+  for (const patch of [
+    { total: 40 }, { ownerPrivacy: true },
+    { items: [collection[0], ...collection.slice(9, 16)] },
+    { items: [collection[9], ...collection.slice(9, 16)] },
+  ]) {
+    const progress = [];
+    await assert.rejects(collectCatalogPages(async offset => offset === 8 ? { ...page(8, 8), ...patch } : page(offset, 8),
+      8, value => progress.push(value)), CatalogIntegrityError);
+    assert.ok(progress.length > 0);
+    for (const { items, ownerPrivacy, total } of progress) {
+      assert.equal(ownerPrivacy, false);
+      assert.equal(total, 39);
+      assert.deepEqual(items, withoutSecond.filter(item => items.some(row => row.id === item.id)));
+    }
+  }
+});
 
 test("the first page recovers from two stalled transports with smaller non-overlapping reads", async () => {
   const calls = [];

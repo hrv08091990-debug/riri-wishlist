@@ -7,6 +7,7 @@ import { getJsonViaXhr, type XhrJsonResult } from "./xhr-json";
 const ACCESS_KEY = "riri-wishlist.guest-access.v1";
 const GUEST_KEY = "riri-wishlist.guest-identity.v1";
 export type CatalogSegment =
+  | { segment: "snapshot" }
   | { segment: "items" | "index"; offset: number; limit: number }
   | { segment: "images"; ids: string[] }
   | { segment: "composition"; section: "beauty" | "inspiration" | "home"; viewport?: "desktop" | "mobile" };

@@ -14,6 +14,18 @@ export type CatalogItemPage<T> = {
   ownerPrivacy: boolean;
 };
 
+export type CatalogProgress<T> = Pick<CatalogItemPage<T>, "items" | "ownerPrivacy" | "total">;
+
+/** Snapshot is one authorised index without photos. Never accept a truncated list. */
+export function isCatalogSnapshot<T extends { id: string }>(value: unknown): value is CatalogItemPage<T> {
+  if (!value || typeof value !== "object") return false;
+  const page = value as Partial<CatalogItemPage<T>>;
+  return page.offset === 0 && typeof page.ownerPrivacy === "boolean" &&
+    Array.isArray(page.items) && page.items.length === page.total && page.total <= MAX_CATALOG_ITEMS &&
+    page.items.every(item => !!item && typeof item.id === "string" && !!item.id) &&
+    new Set(page.items.map(item => item.id)).size === page.items.length;
+}
+
 export class CatalogIntegrityError extends Error {
   readonly part: number;
   readonly totalParts: number;
@@ -80,10 +92,11 @@ export async function readAdaptivePage<T extends { id: string }>(
   return result;
 }
 
-/** A new catalogue replaces the visible one only after every page is checked. */
+/** Initial visits may show verified pages early. Refreshes can still opt into atomic replacement. */
 export async function collectCatalogPages<T extends { id: string }>(
   loadPage: (offset: number, part: number, totalParts: number | null) => Promise<CatalogItemPage<T>>,
   pageSize = CATALOG_PAGE_SIZE,
+  onProgress?: (progress: CatalogProgress<T>) => void,
 ): Promise<{ items: T[]; ownerPrivacy: boolean }> {
   if (!Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > CATALOG_PAGE_SIZE) throw new RangeError("invalid page size");
   const first = await loadPage(0, 1, null);
@@ -92,6 +105,8 @@ export async function collectCatalogPages<T extends { id: string }>(
   const ownerPrivacy = first.ownerPrivacy;
   if (typeof ownerPrivacy !== "boolean") throw new CatalogIntegrityError(1, totalParts);
 
+  const accepted = new Map<number, T[]>();
+  const seen = new Set<string>();
   const verify = (page: CatalogItemPage<T>, part: number) => {
     const offset = (part - 1) * pageSize;
     const expectedLength = Math.min(pageSize, first.total - offset);
@@ -100,15 +115,24 @@ export async function collectCatalogPages<T extends { id: string }>(
         page.items.some(item => !item || typeof item.id !== "string" || !item.id)) {
       throw new CatalogIntegrityError(part, totalParts);
     }
-    return page.items;
+    const ids = page.items.map(item => item.id);
+    if (new Set(ids).size !== ids.length || ids.some(id => seen.has(id))) {
+      throw new CatalogIntegrityError(part, totalParts);
+    }
+    ids.forEach(id => seen.add(id));
+    accepted.set(part, page.items);
+    if (onProgress && accepted.size < totalParts) {
+      const items = [...accepted.entries()].sort(([a], [b]) => a - b).flatMap(([, rows]) => rows);
+      onProgress({ items, ownerPrivacy, total: first.total });
+    }
   };
 
-  const firstItems = verify(first, 1);
-  const rest = await inBatches(totalParts - 1, 3, index => {
+  verify(first, 1);
+  await inBatches(totalParts - 1, 3, index => {
     const part = index + 2;
     return loadPage((part - 1) * pageSize, part, totalParts).then(page => verify(page, part));
   });
-  const items = [firstItems, ...rest].flat();
+  const items = Array.from({ length: totalParts }, (_, index) => accepted.get(index + 1)!).flat();
   if (items.length !== first.total || new Set(items.map(item => item.id)).size !== items.length) {
     throw new CatalogIntegrityError(totalParts, totalParts);
   }

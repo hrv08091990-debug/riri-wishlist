@@ -269,6 +269,42 @@ test("the card index paginates only active public fields and never contacts Stor
   assert.equal(state.signedImages, 0);
   assert.equal(state.signedBatches, 0);
 });
+test("a guest snapshot returns all 39 active cards in one read without Storage", async () => {
+  const rows = Array.from({ length: 39 }, (_, i) => ({ ...sample, id: `wish-${i}`, description: "Not for the index" }));
+  const { db, state } = fakeDb({ rows: [{ ...sample, lifecycle: "received" }, ...rows], signingError: true });
+  const headers = await guestHeaders();
+  const response = await handleRequest(plainRequest("/api/items", {
+    accessToken: headers.Authorization.slice(7), guestToken: headers["X-Wishlist-Guest"], segment: "snapshot",
+  }), env, db);
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("Cache-Control")!, /private, no-store/u);
+  const result = await response.json();
+  assert.deepEqual({ ...result, items: result.items.length }, { total: 39, offset: 0, ownerPrivacy: false, items: 39 });
+  assert.deepEqual(result.items.map((item: { id: string }) => item.id), rows.map(row => row.id));
+  for (const item of result.items) {
+    assert.equal(item.availability.state, "reserved");
+    assert.equal(item.imageRef, sample.image_storage_path);
+    assert.equal(item.imageUrl, null);
+    for (const key of ["price", "priceExact", "description", "imageSource"]) assert.equal(key in item, false);
+  }
+  assert.deepEqual(state.rpcNames, ["wishlist_public_items"]);
+  assert.equal(state.signedImages, 0);
+  assert.equal(state.signedBatches, 0);
+});
+test("a snapshot accepts 300 active cards but never truncates an oversized collection", async () => {
+  const accessToken = (await guestHeaders()).Authorization.slice(7);
+  const rows = Array.from({ length: 300 }, (_, i) => ({ ...sample, id: `wish-${i}` }));
+  const snapshot = (lifecycle: string) => handleRequest(plainRequest("/api/items", { accessToken, segment: "snapshot" }), env,
+    fakeDb({ rows: [...rows, { ...sample, lifecycle }] }).db);
+  const full = await snapshot("received");
+  assert.equal(full.status, 200);
+  assert.equal((await full.json()).items.length, 300);
+  const oversized = await snapshot("active");
+  assert.equal(oversized.status, 413);
+  const error = await oversized.json();
+  assert.equal(error.code, "CATALOG_TOO_LARGE");
+  assert.equal("items" in error, false);
+});
 test("image batches sign active references once, in request order, without accepting paths", async () => {
   const rows = [
     sample, { ...sample, id: "other", image_storage_path: "catalog/other.webp" },
@@ -298,7 +334,7 @@ test("a failed Storage batch is retryable without disclosing fallback URLs", asy
   assert.equal(response.status, 503);
   assert.equal((await response.json()).code, "IMAGES_UNAVAILABLE");
 });
-test("owner card index and images exclude archived items and never use guest reservation data", async () => {
+test("owner card index, snapshot and images exclude archived items and never use guest reservation data", async () => {
   const rows = [{ ...sample, reserved_quantity: 1, mine_quantity: 1 }, { ...sample, id: "archive", lifecycle: "received" }];
   const { db, state } = fakeDb({ ownerPasswordGeneration: "owner-v1", rows });
   const iat = Math.floor(Date.now() / 1000);
@@ -308,6 +344,9 @@ test("owner card index and images exclude archived items and never use guest res
   assert.equal(result.ownerPrivacy, true);
   assert.equal(result.total, 1);
   assert.deepEqual(result.items[0].availability, { desired: 1, reserved: 0, purchased: 0, remaining: 1, state: "available", isMine: false, mineStatus: null });
+  const snapshot = await handleRequest(plainRequest("/api/items", { accessToken, segment: "snapshot" }), env, db);
+  assert.equal(snapshot.status, 200);
+  assert.deepEqual(await snapshot.json(), result);
   assert.equal(state.signedImages, 0);
   const batch = await handleRequest(plainRequest("/api/items", { accessToken, segment: "images", ids: ["archive", sample.id] }), env, db);
   assert.deepEqual(await batch.json(), { ownerPrivacy: true, images: [
@@ -315,9 +354,9 @@ test("owner card index and images exclude archived items and never use guest res
   ] });
   assert.equal(state.rpcNames.includes("wishlist_public_items"), false);
 });
-test("both lightweight segments deny unsigned and revoked sessions before reading any items", async () => {
+test("lightweight segments deny unsigned and revoked sessions before reading any items", async () => {
   const { db, state } = fakeDb({ generation: "2" }), revoked = (await guestHeaders()).Authorization.slice(7);
-  for (const segment of [{ segment: "index", offset: 0, limit: 16 }, { segment: "images", ids: [sample.id] }]) {
+  for (const segment of [{ segment: "snapshot" }, { segment: "index", offset: 0, limit: 16 }, { segment: "images", ids: [sample.id] }]) {
     for (const accessToken of [undefined, "invalid.token", revoked]) {
       const response = await handleRequest(plainRequest("/api/items", { accessToken, ...segment }), env, db);
       assert.equal(response.status, 401);
@@ -333,6 +372,8 @@ test("catalogue segments validate bounds and access before reading or signing pr
   for (const extra of [
     { segment: "items", offset: -1, limit: 8 }, { segment: "items", offset: 0, limit: 9 },
     { segment: "items", offset: 0, limit: "8" }, { segment: "items", offset: 0 },
+    { segment: "snapshot", offset: 0 }, { segment: "snapshot", limit: 16 }, { segment: "snapshot", ids: [] },
+    { segment: "snapshot", ownerPrivacy: false }, { segment: "snapshot", section: "beauty" },
     { segment: "index", offset: -1, limit: 8 }, { segment: "index", offset: 10001, limit: 1 },
     { segment: "index", offset: 0, limit: 17 }, { segment: "index", offset: 0, limit: 0 },
     { segment: "index", offset: "0", limit: 1 }, { segment: "index", offset: 0, limit: 1, ids: [] },
