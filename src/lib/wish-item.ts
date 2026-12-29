@@ -14,6 +14,7 @@ export type WishItem = {
   updatedAt?: number | null;
   priceNote?: string | null;
   imageUrl?: string | null;
+  imageRef?: string | null;
   imageStyle?: "cutout" | "organic" | "masked";
   imageZoom?: number;
   imagePosition?: string;

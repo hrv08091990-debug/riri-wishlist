@@ -239,12 +239,108 @@ test("catalogue item segments sign only the requested page and report a stable t
   assert.deepEqual((await afterEnd.json()).items, []);
   assert.equal(state.signedBatches, 2);
 });
+test("the card index paginates only active public fields and never contacts Storage", async () => {
+  const rows = [
+    { ...sample, lifecycle: "received", id: "archive" },
+    { ...sample, description: "Not for the index", image_url: "https://example.test/no-fallback" },
+    { ...sample, id: "external", image_storage_path: null, image_url: "https://example.test/photo" },
+    ...Array.from({ length: 15 }, (_, index) => ({ ...sample, id: `wish-${index}` })),
+  ];
+  const { db, state } = fakeDb({ rows, signingError: true }), headers = await guestHeaders();
+  const page = (offset: number) => handleRequest(plainRequest("/api/items", {
+    accessToken: headers.Authorization.slice(7), guestToken: headers["X-Wishlist-Guest"], segment: "index", offset, limit: 16,
+  }), env, db);
+  const response = await page(0);
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("Cache-Control")!, /private, no-store/u);
+  const first = await response.json();
+  assert.deepEqual({ ...first, items: first.items.length }, { total: 17, offset: 0, ownerPrivacy: false, items: 16 });
+  assert.deepEqual(first.items[0], {
+    id: sample.id, title: sample.title, brand: null, category: sample.category, sourceUrl: sample.source_url,
+    imageRef: sample.image_storage_path, imageUrl: null, imageStyle: "organic", imageZoom: 1.45, imagePosition: "50% 50%", imageCrop: null,
+    size: null, color: null, variant: null, desiredQuantity: 1, priority: 0, allowAlternatives: false, updatedAt: 1000,
+    availability: { desired: 1, reserved: 1, purchased: 0, remaining: 0, state: "reserved", isMine: false, mineStatus: null },
+  });
+  assert.equal(first.items[1].imageRef, null);
+  assert.equal(first.items[1].imageUrl, "https://example.test/photo");
+  const last = await (await page(16)).json();
+  assert.deepEqual(last.items.map((item: { id: string }) => item.id), ["wish-14"]);
+  assert.deepEqual(await (await page(10000)).json(), { total: 17, offset: 10000, ownerPrivacy: false, items: [] });
+  assert.equal(state.signedImages, 0);
+  assert.equal(state.signedBatches, 0);
+});
+test("image batches sign active references once, in request order, without accepting paths", async () => {
+  const rows = [
+    sample, { ...sample, id: "other", image_storage_path: "catalog/other.webp" },
+    { ...sample, id: "shared" }, { ...sample, id: "archive", lifecycle: "self_bought", image_storage_path: "catalog/private.webp" },
+    { ...sample, id: "external", image_storage_path: null, image_url: "https://example.test/photo" },
+    { ...sample, id: "missing", image_storage_path: "catalog/missing.webp" },
+  ];
+  const { db, state } = fakeDb({ rows, missingImages: ["catalog/missing.webp"] }), headers = await guestHeaders();
+  const batch = (ids: string[]) => handleRequest(plainRequest("/api/items", {
+    accessToken: headers.Authorization.slice(7), guestToken: headers["X-Wishlist-Guest"], segment: "images", ids,
+  }), env, db);
+  const response = await batch(["other", "absent", "shared", "archive", "external", "missing", sample.id, "absent2"]);
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("Cache-Control")!, /private, no-store/u);
+  assert.deepEqual(await response.json(), { ownerPrivacy: false, images: [
+    { id: "other", imageRef: "catalog/other.webp", imageUrl: "https://storage.example.test/catalog/other.webp" },
+    { id: "shared", imageRef: sample.image_storage_path, imageUrl: "https://storage.example.test/catalog/opaque.webp" },
+    { id: sample.id, imageRef: sample.image_storage_path, imageUrl: "https://storage.example.test/catalog/opaque.webp" },
+  ] });
+  assert.deepEqual(await (await batch(["absent", "archive", "external"])).json(), { ownerPrivacy: false, images: [] });
+  assert.equal(state.signedBatches, 1);
+  assert.deepEqual(state.signedPaths, ["catalog/other.webp", sample.image_storage_path, "catalog/missing.webp"]);
+});
+test("a failed Storage batch is retryable without disclosing fallback URLs", async () => {
+  const { db } = fakeDb({ signingError: true }), accessToken = (await guestHeaders()).Authorization.slice(7);
+  const response = await handleRequest(plainRequest("/api/items", { accessToken, segment: "images", ids: [sample.id] }), env, db);
+  assert.equal(response.status, 503);
+  assert.equal((await response.json()).code, "IMAGES_UNAVAILABLE");
+});
+test("owner card index and images exclude archived items and never use guest reservation data", async () => {
+  const rows = [{ ...sample, reserved_quantity: 1, mine_quantity: 1 }, { ...sample, id: "archive", lifecycle: "received" }];
+  const { db, state } = fakeDb({ ownerPasswordGeneration: "owner-v1", rows });
+  const iat = Math.floor(Date.now() / 1000);
+  const accessToken = await signToken({ v: 1, purpose: "owner", aud: "private-wishlist", generation: "owner-v1", iat, exp: iat + 3600 }, env.WISHLIST_SESSION_SECRET!);
+  const index = await handleRequest(plainRequest("/api/items", { accessToken, segment: "index", offset: 0, limit: 1 }), env, db);
+  const result = await index.json();
+  assert.equal(result.ownerPrivacy, true);
+  assert.equal(result.total, 1);
+  assert.deepEqual(result.items[0].availability, { desired: 1, reserved: 0, purchased: 0, remaining: 1, state: "available", isMine: false, mineStatus: null });
+  assert.equal(state.signedImages, 0);
+  const batch = await handleRequest(plainRequest("/api/items", { accessToken, segment: "images", ids: ["archive", sample.id] }), env, db);
+  assert.deepEqual(await batch.json(), { ownerPrivacy: true, images: [
+    { id: sample.id, imageRef: sample.image_storage_path, imageUrl: "https://storage.example.test/catalog/opaque.webp" },
+  ] });
+  assert.equal(state.rpcNames.includes("wishlist_public_items"), false);
+});
+test("both lightweight segments deny unsigned and revoked sessions before reading any items", async () => {
+  const { db, state } = fakeDb({ generation: "2" }), revoked = (await guestHeaders()).Authorization.slice(7);
+  for (const segment of [{ segment: "index", offset: 0, limit: 16 }, { segment: "images", ids: [sample.id] }]) {
+    for (const accessToken of [undefined, "invalid.token", revoked]) {
+      const response = await handleRequest(plainRequest("/api/items", { accessToken, ...segment }), env, db);
+      assert.equal(response.status, 401);
+    }
+  }
+  assert.equal(state.tables.includes("wishlist_items"), false);
+  assert.equal(state.rpcNames.includes("wishlist_public_items"), false);
+  assert.equal(state.signedImages, 0);
+});
 test("catalogue segments validate bounds and access before reading or signing private images", async () => {
   const { db, state } = fakeDb(), headers = await guestHeaders();
   const valid = { accessToken: headers.Authorization.slice(7), guestToken: headers["X-Wishlist-Guest"] };
   for (const extra of [
     { segment: "items", offset: -1, limit: 8 }, { segment: "items", offset: 0, limit: 9 },
     { segment: "items", offset: 0, limit: "8" }, { segment: "items", offset: 0 },
+    { segment: "index", offset: -1, limit: 8 }, { segment: "index", offset: 10001, limit: 1 },
+    { segment: "index", offset: 0, limit: 17 }, { segment: "index", offset: 0, limit: 0 },
+    { segment: "index", offset: "0", limit: 1 }, { segment: "index", offset: 0, limit: 1, ids: [] },
+    { segment: "images" }, { segment: "images", ids: [] }, { segment: "images", ids: sample.id },
+    { segment: "images", ids: [1] }, { segment: "images", ids: [""] }, { segment: "images", ids: [sample.id, sample.id] },
+    { segment: "images", ids: ["x".repeat(101)] }, { segment: "images", ids: Array.from({ length: 9 }, (_, i) => String(i)) },
+    { segment: "images", ids: ["../path"] }, { segment: "images", ids: [sample.image_storage_path] },
+    { segment: "images", ids: [sample.id], imageRef: sample.image_storage_path },
     { segment: "composition", section: "other" }, { segment: "composition", section: "beauty", viewport: "tablet" }, { segment: "other" },
   ]) {
     const response = await handleRequest(plainRequest("/api/items", { ...valid, ...extra }), env, db);

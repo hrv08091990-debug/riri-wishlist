@@ -338,8 +338,32 @@ function mustGuest(ctx: Context): string {
   if (!ctx.guestId) throw new ApiError(401, "IDENTITY_REQUIRED", "Введите код ещё раз, чтобы восстановить гостевой сеанс");
   return ctx.guestId;
 }
+function imageRef(row: Row): string | null {
+  return row.image_storage_path ? validImagePath(String(row.image_storage_path)) : null;
+}
+function availability(row: Row, neutral: boolean) {
+  const desired = Number(row.desired_quantity), reserved = neutral ? 0 : Number(row.reserved_quantity ?? 0), purchased = neutral ? 0 : Number(row.purchased_quantity ?? 0), mine = neutral ? 0 : Number(row.mine_quantity ?? 0), mineRank = neutral ? 0 : Number(row.mine_status_rank ?? 0);
+  return { desired, reserved, purchased, remaining: Math.max(0, desired - reserved), state: purchased >= desired ? "purchased" : reserved >= desired ? "reserved" : reserved > 0 ? "partial" : "available", isMine: mine > 0, mineStatus: mineRank === 2 ? "purchased" : mineRank === 1 ? "reserved" : null };
+}
+function cardFields(row: Row) {
+  return {
+    id: row.id, title: row.title, brand: row.brand, category: row.category, sourceUrl: row.source_url,
+    imageStyle: row.image_style ?? "organic", imageZoom: Number(row.image_zoom ?? 1.45), imagePosition: row.image_position ?? "50% 50%", imageCrop: imageCrop(row.image_crop),
+    size: row.size, color: row.color, variant: row.variant, desiredQuantity: Number(row.desired_quantity),
+    priority: Number(row.priority), allowAlternatives: row.allow_alternatives, updatedAt: row.updated_at,
+  };
+}
+// A card index never waits for Storage. Only the server can turn a reference
+// into a URL, after checking access and active item membership again.
+function indexView(row: Row, neutral: boolean) {
+  const ref = imageRef(row);
+  return {
+    ...cardFields(row), availability: availability(row, neutral),
+    imageRef: ref, imageUrl: !ref && row.image_url ? String(row.image_url) : null,
+  };
+}
 async function itemView(row: Row, db: Db, owner: boolean, neutral = false, signedImages?: ReadonlyMap<string, string | null>): Promise<Row> {
-  const storagePath = row.image_storage_path ? validImagePath(String(row.image_storage_path)) : null;
+  const storagePath = imageRef(row);
   let imageUrl = row.image_url ? String(row.image_url) : null;
   if (storagePath) {
     if (signedImages) imageUrl = signedImages.get(storagePath) ?? null;
@@ -348,33 +372,34 @@ async function itemView(row: Row, db: Db, owner: boolean, neutral = false, signe
       imageUrl = error ? null : data.signedUrl;
     }
   }
-  const desired = Number(row.desired_quantity), reserved = neutral ? 0 : Number(row.reserved_quantity ?? 0), purchased = neutral ? 0 : Number(row.purchased_quantity ?? 0), mine = neutral ? 0 : Number(row.mine_quantity ?? 0), mineRank = neutral ? 0 : Number(row.mine_status_rank ?? 0);
   const exact = row.price_exact == null ? null : Number(row.price_exact);
   const value: Row = {
-    id: row.id, title: row.title, brand: row.brand, description: row.description, category: row.category,
-    sourceUrl: row.source_url, imageUrl, priceExact: exact, approximatePrice: exact === null ? null : Math.round(exact / 100) * 100,
-    priceNote: row.price_note ?? null,
-    imageStyle: row.image_style ?? "organic", imageZoom: Number(row.image_zoom ?? 1.45), imagePosition: row.image_position ?? "50% 50%", imageCrop: imageCrop(row.image_crop),
-    currency: "RUB", size: row.size, color: row.color, variant: row.variant, desiredQuantity: desired,
-    priority: Number(row.priority), allowAlternatives: row.allow_alternatives, lifecycle: row.lifecycle,
+    ...cardFields(row), description: row.description, imageUrl,
+    priceExact: exact, approximatePrice: exact === null ? null : Math.round(exact / 100) * 100,
+    priceNote: row.price_note ?? null, currency: "RUB", lifecycle: row.lifecycle,
     cardSize: row.card_size, sortOrder: Number(row.sort_order), priceCheckedAt: row.price_checked_at,
-    createdAt: row.created_at, updatedAt: row.updated_at,
+    createdAt: row.created_at,
   };
   if (owner) value.imageSource = storagePath ? `storage://${storagePath}` : row.image_url ?? null;
-  else value.availability = { desired, reserved, purchased, remaining: Math.max(0, desired - reserved), state: purchased >= desired ? "purchased" : reserved >= desired ? "reserved" : reserved > 0 ? "partial" : "available", isMine: mine > 0, mineStatus: mineRank === 2 ? "purchased" : mineRank === 1 ? "reserved" : null };
+  else value.availability = availability(row, neutral);
   return value;
 }
-async function itemViews(rows: Row[], db: Db, owner: boolean, neutral = false): Promise<Row[]> {
-  const paths = [...new Set(rows.flatMap(row => row.image_storage_path ? [validImagePath(String(row.image_storage_path))] : []))];
+async function signedImageUrls(db: Db, refs: string[], failOnBatchError = false) {
+  const paths = [...new Set(refs)];
   const images = new Map<string, string | null>(paths.map(path => [path, null]));
   if (paths.length) {
     // One Storage round trip per catalogue, after access verification. A failed
     // object stays unavailable without hiding the other wishes or exposing it.
     const { data, error } = await db.storage.from("wishlist-images").createSignedUrls(paths, 3600);
+    if (error && failOnBatchError) throw new ApiError(503, "IMAGES_UNAVAILABLE", "Не удалось получить изображения");
     if (!error) for (const image of data ?? []) {
       if (image.path && images.has(image.path) && !image.error && image.signedUrl) images.set(image.path, image.signedUrl);
     }
   }
+  return images;
+}
+async function itemViews(rows: Row[], db: Db, owner: boolean, neutral = false): Promise<Row[]> {
+  const images = await signedImageUrls(db, rows.flatMap(row => imageRef(row) ?? []));
   return Promise.all(rows.map(row => itemView(row, db, owner, neutral, images)));
 }
 async function listItemRows(db: Db, ctx: Context, ownerList = false): Promise<Row[]> {
@@ -400,6 +425,22 @@ async function activeItemIds(db: Db): Promise<Set<string>> {
 function catalogIndex(value: unknown, minimum: number, maximum: number): number {
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < minimum || value > maximum) throw new ApiError(400, "INVALID_INPUT", "Некорректная часть коллекции");
   return value;
+}
+async function catalogImages(db: Db, ctx: Context, ids: unknown) {
+  if (!Array.isArray(ids) || ids.length < 1 || ids.length > 8 ||
+      ids.some(id => typeof id !== "string" || !/^[A-Za-z0-9_-]{1,100}$/u.test(id)) || new Set(ids).size !== ids.length) {
+    throw new ApiError(400, "INVALID_INPUT", "Некорректный список желаний");
+  }
+  const active = new Map((await listItemRows(db, ctx)).filter(row => row.lifecycle === "active").map(row => [row.id, row]));
+  const requested = ids.flatMap((id: string) => {
+    const row = active.get(id), ref = row && imageRef(row);
+    return ref ? [{ id, imageRef: ref }] : [];
+  });
+  const urls = await signedImageUrls(db, requested.map(image => image.imageRef), true);
+  return requested.flatMap(image => {
+    const imageUrl = urls.get(image.imageRef);
+    return imageUrl ? [{ ...image, imageUrl }] : [];
+  });
 }
 async function access(request: Request, env: RuntimeEnv, db: Db): Promise<Row> {
   const input = await body(request), code = string(input.code, 160, true)!;
@@ -515,7 +556,10 @@ export async function handleRequest(request: Request, env: RuntimeEnv, injectedD
       if (request.headers.get("Content-Type")?.split(";", 1)[0].trim().toLowerCase() !== "text/plain") throw new ApiError(415, "INVALID_CONTENT_TYPE", "Ожидается текстовый запрос");
       const input = await body(request, 32 * 1024);
       const segment = input.segment;
-      const allowed = segment === undefined ? ["accessToken", "guestToken"] : segment === "items" ? ["accessToken", "guestToken", "segment", "offset", "limit"] : segment === "composition" ? ["accessToken", "guestToken", "segment", "section", "viewport"] : null;
+      const allowed = segment === undefined ? ["accessToken", "guestToken"]
+        : segment === "items" || segment === "index" ? ["accessToken", "guestToken", "segment", "offset", "limit"]
+        : segment === "images" ? ["accessToken", "guestToken", "segment", "ids"]
+        : segment === "composition" ? ["accessToken", "guestToken", "segment", "section", "viewport"] : null;
       if (!allowed || Object.keys(input).some(key => !allowed.includes(key))) throw new ApiError(400, "INVALID_INPUT", "Некорректный запрос");
       catalogInput = input;
       credentials = { accessToken: string(input.accessToken, 16384) ?? "", guestToken: string(input.guestToken, 16384) };
@@ -523,6 +567,16 @@ export async function handleRequest(request: Request, env: RuntimeEnv, injectedD
     const ctx = await context(request, env, db, credentials);
     if (route === "/api/items" && (request.method === "GET" || request.method === "POST")) {
       mustAccess(ctx);
+      if (catalogInput?.segment === "index") {
+        const offset = catalogIndex(catalogInput.offset, 0, 10000), limit = catalogIndex(catalogInput.limit, 1, 16);
+        const rows = (await listItemRows(db, ctx)).filter(row => row.lifecycle === "active");
+        const items = rows.slice(offset, offset + limit).map(row => indexView(row, Boolean(ctx.owner)));
+        return json({ items, total: rows.length, offset, ownerPrivacy: Boolean(ctx.owner) }, headers);
+      }
+      if (catalogInput?.segment === "images") {
+        const images = await catalogImages(db, ctx, catalogInput.ids);
+        return json({ images, ownerPrivacy: Boolean(ctx.owner) }, headers);
+      }
       if (catalogInput?.segment === "items") {
         const offset = catalogIndex(catalogInput.offset, 0, 10000), limit = catalogIndex(catalogInput.limit, 1, 8);
         const rows = await listItemRows(db, ctx);

@@ -6,4 +6,5 @@ function validUrl(value: string): boolean {
 }
 export const configurationError = !validUrl(url) || !key ? "Сайт ещё не подключён к защищённой базе. Нужны публичные настройки Supabase перед публикацией." : "";
 export const publicSupabaseKey = key;
+export const supabaseUrl = url;
 export const apiBaseUrl = import.meta.env.VITE_WISHLIST_API_URL?.trim().replace(/\/+$/, "") || `${url.replace(/\/+$/, "")}/functions/v1/wishlist-api`;

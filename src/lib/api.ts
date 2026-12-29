@@ -7,7 +7,8 @@ import { getJsonViaXhr, type XhrJsonResult } from "./xhr-json";
 const ACCESS_KEY = "riri-wishlist.guest-access.v1";
 const GUEST_KEY = "riri-wishlist.guest-identity.v1";
 export type CatalogSegment =
-  | { segment: "items"; offset: number; limit: number }
+  | { segment: "items" | "index"; offset: number; limit: number }
+  | { segment: "images"; ids: string[] }
   | { segment: "composition"; section: "beauty" | "inspiration" | "home"; viewport?: "desktop" | "mobile" };
 export type CatalogAccessSnapshot = { ownerToken: string | null; accessToken: string | null };
 function readStored(key: string): string | null { try { return localStorage.getItem(key); } catch { return null; } }

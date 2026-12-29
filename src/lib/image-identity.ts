@@ -11,18 +11,24 @@ export function imageLayoutIdentity(value?: string | null): string {
   return value;
 }
 
+/** Expiry is a cache freshness hint only. Storage still checks the signature. */
+export function hasFreshImageToken(url: URL, now: number): boolean {
+  try {
+    const payload = (url.searchParams.get("token") ?? "").split(".")[1];
+    if (!payload) return false;
+    const base64 = payload.replace(/-/g, "+").replace(/_/g, "/");
+    const decoded = JSON.parse(atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, "="))) as { exp?: unknown };
+    return typeof decoded.exp === "number" && Number.isFinite(decoded.exp) && decoded.exp > now / 1000 + 300;
+  } catch { return false; }
+}
+
 /** Keep an already-loaded signed image until it needs renewal, avoiding a download on each poll. */
 export function reusableSignedImageUrl(current?: string | null, incoming?: string | null, now = Date.now()): string | null | undefined {
   if (!current || !incoming || imageLayoutIdentity(current) !== imageLayoutIdentity(incoming)) return incoming;
   try {
     const url = new URL(current);
-    if (!url.pathname.startsWith("/storage/v1/object/sign/")) return incoming;
-    const payload = (url.searchParams.get("token") ?? "").split(".")[1];
-    if (!payload) return incoming;
-    const base64 = payload.replace(/-/g, "+").replace(/_/g, "/");
-    const decoded = JSON.parse(atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, "="))) as { exp?: unknown };
-    if (typeof decoded.exp === "number" && Number.isFinite(decoded.exp) && decoded.exp > now / 1000 + 300) return current;
-  } catch { /* An unknown token format is renewed instead of guessed. */ }
+    if (url.pathname.startsWith("/storage/v1/object/sign/") && hasFreshImageToken(url, now)) return current;
+  } catch { /* An unknown URL is renewed instead of guessed. */ }
   return incoming;
 }
 
@@ -37,8 +43,8 @@ export function clearImageUrlCache(storage = imageUrlStorage()): void {
   try { storage?.removeItem(IMAGE_CACHE_KEY); } catch { /* Optional performance cache. */ }
 }
 
-/** Use only after a successful authorised catalog response. Never cache items or reservation state. */
-export function rememberSignedImageUrls<T extends { id: string; imageUrl?: string | null }>(items: T[], storage = imageUrlStorage(), now = Date.now()): T[] {
+/** Read without replacing the cache while signed links are still loading. */
+export function readImageUrlCache(storage: Pick<Storage, "getItem"> | null = imageUrlStorage()): ReadonlyMap<string, string> {
   const cached = new Map<string, string>();
   try {
     const raw = storage?.getItem(IMAGE_CACHE_KEY);
@@ -47,6 +53,12 @@ export function rememberSignedImageUrls<T extends { id: string; imageUrl?: strin
       if (row && typeof row.id === "string" && typeof row.imageUrl === "string") cached.set(row.id, row.imageUrl);
     }
   } catch { /* A missing/corrupt cache must not block the catalog. */ }
+  return cached;
+}
+
+/** Use only after a successful authorised catalog response. Never cache items or reservation state. */
+export function rememberSignedImageUrls<T extends { id: string; imageUrl?: string | null }>(items: T[], storage = imageUrlStorage(), now = Date.now()): T[] {
+  const cached = readImageUrlCache(storage);
   const result = items.map(item => ({ ...item, imageUrl: reusableSignedImageUrl(cached.get(item.id), item.imageUrl, now) }));
   try {
     storage?.setItem(IMAGE_CACHE_KEY, JSON.stringify(result.filter(item => {

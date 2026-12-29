@@ -1,5 +1,11 @@
+import { shouldRetryCatalog } from "./catalog-retry.ts";
+
 export const CATALOG_PAGE_SIZE = 8;
 export const MAX_CATALOG_ITEMS = 300;
+
+export function checkCatalogSignal(signal: AbortSignal): void {
+  if (signal.aborted) throw new DOMException("Catalog request cancelled.", "AbortError");
+}
 
 export type CatalogItemPage<T> = {
   items: T[];
@@ -29,6 +35,51 @@ export function isPlausibleCatalogPage<T extends { id: string }>(value: unknown,
   return new Set(page.items.map(item => item.id)).size === page.items.length;
 }
 
+/** Keep phone connections usable and preserve result order even for slow pages. */
+export async function inBatches<T>(count: number, concurrency: number, load: (index: number) => Promise<T>): Promise<T[]> {
+  const results: T[] = new Array(count);
+  let next = 0;
+  const worker = async () => {
+    while (next < count) {
+      const index = next++;
+      try { results[index] = await load(index); }
+      catch (error) { next = count; throw error; }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(count, concurrency) }, worker));
+  return results;
+}
+
+/** A stalled request gets smaller reads, not another identical request. */
+export async function readAdaptivePage<T extends { id: string }>(
+  offset: number, read: (offset: number, limit: number) => Promise<CatalogItemPage<T>>,
+  signal: AbortSignal,
+): Promise<CatalogItemPage<T>> {
+  const checked = async (start: number, size: number) => {
+    checkCatalogSignal(signal);
+    const page = await read(start, size);
+    checkCatalogSignal(signal);
+    if (!isPlausibleCatalogPage<T>(page, start, size)) throw new CatalogIntegrityError(1, 1);
+    return page;
+  };
+  try { return await checked(offset, CATALOG_PAGE_SIZE); }
+  catch (error) {
+    if (signal.aborted || !shouldRetryCatalog(error)) throw error;
+  }
+  const size = 2;
+  const first = await checked(offset, size);
+  const end = Math.min(first.total, offset + CATALOG_PAGE_SIZE);
+  const items = [...first.items];
+  for (let start = offset + size; start < end; start += size) {
+    const next = await checked(start, size);
+    if (next.total !== first.total || next.ownerPrivacy !== first.ownerPrivacy) throw new CatalogIntegrityError(1, 1);
+    items.push(...next.items);
+  }
+  const result = { ...first, items };
+  if (!isPlausibleCatalogPage<T>(result, offset)) throw new CatalogIntegrityError(1, 1);
+  return result;
+}
+
 /** A new catalogue replaces the visible one only after every page is checked. */
 export async function collectCatalogPages<T extends { id: string }>(
   loadPage: (offset: number, part: number, totalParts: number | null) => Promise<CatalogItemPage<T>>,
@@ -53,10 +104,10 @@ export async function collectCatalogPages<T extends { id: string }>(
   };
 
   const firstItems = verify(first, 1);
-  const rest = await Promise.all(Array.from({ length: totalParts - 1 }, (_, index) => {
+  const rest = await inBatches(totalParts - 1, 3, index => {
     const part = index + 2;
     return loadPage((part - 1) * pageSize, part, totalParts).then(page => verify(page, part));
-  }));
+  });
   const items = [firstItems, ...rest].flat();
   if (items.length !== first.total || new Set(items.map(item => item.id)).size !== items.length) {
     throw new CatalogIntegrityError(totalParts, totalParts);

@@ -10,14 +10,14 @@ import {
 } from "react";
 import { ViewportLayer } from "@/components/viewport-layer";
 import { apiFetch, apiGetCatalogSegmentViaXhr, apiGetItemsViaXhr, apiReadCatalog, apiReadCatalogSegment, apiUnlockGuest, catalogAccessSnapshot, invalidateConfirmedCatalogAccess, type CatalogSegment } from "@/lib/api";
-import { configurationError } from "@/lib/supabase";
+import { configurationError, supabaseUrl } from "@/lib/supabase";
 import { CatalogAccessError, CatalogHttpError } from "@/lib/catalog-retry";
 import { assetUrl, isPrivatePreview } from "@/lib/assets";
 import { clearImageUrlCache, rememberSignedImageUrls, reusableSignedImageUrl } from "@/lib/image-identity";
 import { readCompleteJson } from "@/lib/read-complete-json";
 import { withDeadline } from "@/lib/catalog-header-fallback";
-import { CATALOG_PAGE_SIZE, CatalogIntegrityError, collectCatalogPages, isPlausibleCatalogPage, type CatalogItemPage } from "@/lib/catalog-segments";
-import { retryCatalog } from "@/lib/catalog-retry";
+import { CATALOG_PAGE_SIZE, CatalogIntegrityError, collectCatalogPages, isPlausibleCatalogPage, readAdaptivePage, type CatalogItemPage } from "@/lib/catalog-segments";
+import { hydrateCatalogImages, loadMissingImages, mergeCatalogImages, validImageBatch, type CatalogImage } from "@/lib/catalog-images";
 import { CatalogTransportAccessError, CatalogTransportClientError, firstValidCatalogResponse } from "@/lib/catalog-transport";
 import { applyConfirmedReservation, applyConfirmedReservationAction } from "@/lib/confirmed-reservation";
 import { COLLECTION_CATEGORIES, collectionCategory } from "@/lib/categories";
@@ -42,9 +42,9 @@ const FETCH_TIMEOUT_MS = 12_000;
 const HEADER_TIMEOUT_MS = 8_000;
 const BODY_TIMEOUT_MS = 8_000;
 const XHR_TIMEOUT_MS = 14_000;
-type CatalogPayload = { items?: WishItem[]; ownerPrivacy?: boolean; composition?: unknown; total?: number; offset?: number } & ApiError;
+type CatalogPayload = { items?: WishItem[]; images?: CatalogImage[]; ownerPrivacy?: boolean; composition?: unknown; total?: number; offset?: number } & ApiError;
 
-async function readCatalogViaFetch(signal: AbortSignal, segment?: CatalogSegment): Promise<{ status: number; payload: CatalogPayload | null }> {
+async function readCatalogViaFetch(signal: AbortSignal, segment?: CatalogSegment, timeout = FETCH_TIMEOUT_MS): Promise<{ status: number; payload: CatalogPayload | null }> {
   const fetchController = new AbortController();
   const abortFetch = () => fetchController.abort();
   signal.addEventListener("abort", abortFetch, { once: true });
@@ -53,18 +53,18 @@ async function readCatalogViaFetch(signal: AbortSignal, segment?: CatalogSegment
     if (signal.aborted) throw new DOMException("Request cancelled.", "AbortError");
     const response = await withDeadline(
       segment ? apiReadCatalogSegment(segment, fetchController.signal) : apiReadCatalog(fetchController.signal),
-      HEADER_TIMEOUT_MS,
-      "Не удалось получить ответ для коллекции. Попробуйте ещё раз.",
+      Math.min(HEADER_TIMEOUT_MS, timeout),
+      "Тайм-аут ожидания ответа для коллекции.",
       abortFetch,
     );
     if (response.status === 401 || response.status === 403 || response.status >= 500) {
       return { status: response.status, payload: null };
     }
-    const remaining = Math.max(1, FETCH_TIMEOUT_MS - (Date.now() - startedAt));
+    const remaining = Math.max(1, timeout - (Date.now() - startedAt));
     const payload = await withDeadline(
       readCompleteJson<CatalogPayload>(response),
       Math.min(BODY_TIMEOUT_MS, remaining),
-      "Ответ пришёл, но список не удалось прочитать. Попробуйте ещё раз.",
+      "Тайм-аут чтения ответа для коллекции.",
       abortFetch,
     );
     return { status: response.status, payload };
@@ -94,8 +94,9 @@ function segmentFailure(error: unknown, stage: string): Error {
   if (error instanceof CatalogHttpError) return new Error(`${stage}: ошибка сервера. Попробуйте ещё раз позже.`);
   const causes = error instanceof AggregateError ? error.errors as unknown[] : [error];
   const incomplete = causes.some(cause => cause instanceof SyntaxError || cause instanceof RangeError || cause instanceof CatalogIntegrityError);
-  const timedOut = causes.some(cause => cause instanceof Error && /timeout|timed out|секунд|лимит времени|превысила/i.test(cause.message));
-  const kind = incomplete ? "неполный ответ" : timedOut ? "тайм-аут" : "сбой сети";
+  const timedOut = causes.find(cause => cause instanceof Error && /тайм-аут/i.test(cause.message));
+  if (timedOut instanceof Error) return new Error(`${stage}: ${timedOut.message} Попробуйте ещё раз.`);
+  const kind = incomplete ? "неполный ответ" : "сбой сети";
   return new Error(`${stage}: ${kind}. Попробуйте ещё раз.`);
 }
 
@@ -107,13 +108,17 @@ async function readSegment(segment: CatalogSegment, signal: AbortSignal): Promis
   const stop = () => { xhrController.abort(); fetchController.abort(); };
   signal.addEventListener("abort", stop, { once: true });
   if (signal.aborted) { stop(); throw new DOMException("Request cancelled.", "AbortError"); }
-  const validPayload = (payload: CatalogPayload | null) => !!payload && typeof payload.ownerPrivacy === "boolean" &&
-    (segment.segment === "items" ? isPlausibleCatalogPage<WishItem>(payload, segment.offset ?? 0, segment.limit ?? CATALOG_PAGE_SIZE)
-      : !!parseComposition(payload.composition));
+  const timeout = segment.segment === "index" && segment.limit === CATALOG_PAGE_SIZE ? 4000 : SEGMENT_TIMEOUT_MS;
+  const validPayload = (payload: CatalogPayload | null) => {
+    if (!payload || typeof payload.ownerPrivacy !== "boolean") return false;
+    if (segment.segment === "composition") return !!parseComposition(payload.composition);
+    if (segment.segment === "images") return validImageBatch(payload.images, segment.ids);
+    return isPlausibleCatalogPage<WishItem>(payload, segment.offset, segment.limit);
+  };
   try {
     return await firstValidCatalogResponse(
-      apiGetCatalogSegmentViaXhr<CatalogPayload>(segment, xhrController.signal, SEGMENT_TIMEOUT_MS),
-      () => readCatalogViaFetch(fetchController.signal, segment),
+      apiGetCatalogSegmentViaXhr<CatalogPayload>(segment, xhrController.signal, timeout),
+      () => readCatalogViaFetch(fetchController.signal, segment, timeout),
       validPayload,
       () => invalidateConfirmedCatalogAccess(access),
       signal,
@@ -138,14 +143,12 @@ function requireSegment(result: { status: number; payload: CatalogPayload | null
 async function loadSegmentedItems(signal: AbortSignal): Promise<{ status: number; payload: CatalogPayload }> {
   try {
     const result = await collectCatalogPages<WishItem>(async (offset, part, totalParts) => {
-      const stage = `Товары, часть ${part}/${totalParts ?? "?"}`;
+      const stage = totalParts ? `Товары, часть ${part}/${totalParts}` : "Начало загрузки списка";
       try {
-        const payload = await retryCatalog(
-          async () => requireSegment(await readSegment({ segment: "items", offset, limit: CATALOG_PAGE_SIZE }, signal)),
-          signal,
-          [250],
-        );
-        return payload as CatalogItemPage<WishItem>;
+        return await readAdaptivePage<WishItem>(offset, async (start, limit) => {
+          const result = await readSegment({ segment: "index", offset: start, limit }, signal);
+          return requireSegment(result) as CatalogItemPage<WishItem>;
+        }, signal);
       } catch (error) {
         if (signal.aborted || error instanceof CatalogAccessError) throw error;
         throw segmentFailure(error, stage);
@@ -234,7 +237,7 @@ export function WishlistApp() {
       if (!payload) throw new Error("Не удалось прочитать ответ сервера. Попробуйте ещё раз.");
       if (status < 200 || status >= 300) throw new CatalogHttpError(payload.message || payload.error || `Не удалось загрузить коллекцию (${status}).`);
       if (!Array.isArray(payload.items)) throw new Error("Коллекция пришла не полностью. Попробуйте загрузить её ещё раз.");
-      const incomingItems = rememberSignedImageUrls(payload.items);
+      const incomingItems = rememberSignedImageUrls(hydrateCatalogImages(payload.items, supabaseUrl));
       const previousIssue = lastLoadIssue.current;
       lastLoadIssue.current = "";
       if (previousIssue) setNotice(current => current === previousIssue ? "" : current);
@@ -242,7 +245,8 @@ export function WishlistApp() {
         const byId = new Map(previous.map(item => [item.id, item]));
         return incomingItems.map(item => {
           const current = byId.get(item.id);
-          if (!current || current.updatedAt !== item.updatedAt) return item;
+          if (!current || current.updatedAt !== item.updatedAt || current.imageRef !== item.imageRef) return item;
+          if (item.imageRef && !item.imageUrl && current.imageUrl) return { ...item, imageUrl: current.imageUrl };
           return { ...item, imageUrl: reusableSignedImageUrl(current.imageUrl, item.imageUrl) };
         });
       });
@@ -252,19 +256,29 @@ export function WishlistApp() {
       if (!isPrivatePreview()) {
         setLoading(false);
         const viewport = activeCompositionViewport();
-        const result = await loadSegmentedComposition(controller.signal, payload.ownerPrivacy === true, viewport);
-        if (controller.signal.aborted) return;
-        if (result.issue) {
-          lastLoadIssue.current = `${result.issue} Товары доступны.`;
-          setNotice(lastLoadIssue.current);
-          setComposition(previous => mergeComposition(previous, result.composition));
-        } else {
-          setComposition(previous => mergeComposition(previous, result.composition, viewport));
-        }
-        const otherViewport = viewport === "mobile" ? "desktop" : "mobile";
-        const other = await loadSegmentedComposition(controller.signal, payload.ownerPrivacy === true, otherViewport);
-        if (controller.signal.aborted) return;
-        setComposition(previous => mergeComposition(previous, other.composition, other.issue ? undefined : otherViewport));
+        const privacy = payload.ownerPrivacy === true;
+        const layouts = async () => {
+          const result = await loadSegmentedComposition(controller.signal, privacy, viewport);
+          if (controller.signal.aborted) return;
+          if (result.issue) {
+            lastLoadIssue.current = `${result.issue} Товары доступны.`;
+            setNotice(lastLoadIssue.current);
+          }
+          setComposition(previous => mergeComposition(previous, result.composition, result.issue ? undefined : viewport));
+          const otherViewport = viewport === "mobile" ? "desktop" : "mobile";
+          const other = await loadSegmentedComposition(controller.signal, privacy, otherViewport);
+          if (controller.signal.aborted) return;
+          setComposition(previous => mergeComposition(previous, other.composition, other.issue ? undefined : otherViewport));
+        };
+        let cached = incomingItems;
+        const photos = loadMissingImages(incomingItems, privacy, controller.signal,
+          async ids => requireSegment(await readSegment({ segment: "images", ids }, controller.signal)),
+          images => {
+            if (controller.signal.aborted) return;
+            cached = rememberSignedImageUrls(mergeCatalogImages(cached, images, supabaseUrl));
+            setItems(previous => mergeCatalogImages(previous, images, supabaseUrl));
+          });
+        await Promise.all([photos, layouts()]);
       }
       return;
     } catch (error) {
